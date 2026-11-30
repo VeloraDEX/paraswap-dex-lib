@@ -100,7 +100,7 @@ export class ArenaFeeHelper extends StatefulEventSubscriber<ArenaFeeHelperState>
     blockNumber?: number | 'latest',
   ): Promise<DeepReadonly<ArenaFeeHelperState>> {
     const protocolFeeSettings: ProtocolFeeSettings =
-      await this.feeHelper.protocolFeeSettings();
+      await this.feeHelper.protocolFeeSettings({ blockTag: blockNumber });
 
     const poolIdToTotalFeePpm: Record<string, bigint> = {};
     const calls: MultiCallParams<bigint>[] = [];
@@ -117,7 +117,11 @@ export class ArenaFeeHelper extends StatefulEventSubscriber<ArenaFeeHelperState>
       });
     }
 
-    const data = await this.dexHelper.multiWrapper.tryAggregate(false, calls);
+    const data = await this.dexHelper.multiWrapper.tryAggregate(
+      false,
+      calls,
+      blockNumber,
+    );
 
     data.forEach((result, index) => {
       poolIdToTotalFeePpm[poolIds[index]] = result.success

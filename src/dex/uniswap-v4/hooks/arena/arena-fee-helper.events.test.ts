@@ -30,6 +30,7 @@ async function fetchFeeHelperState(
 describe('AVALANCHE', () => {
   const network = Network.AVALANCHE;
   const feeHelperAddress = '0x537505da49b4249b576fc8d00028bfddf6189077';
+  const deploymentBlock = 72_302_062;
   const poolIds = [
     '0x7679eef910258308b1182520112fb0fe07f23558c1a26bfc6ed7dcb20baa66ce',
     '0x58cb4c604d89ced6dcdf688d14eedcedbbbb5d2ba8f321e18859d7fc9b0f31ac',
@@ -50,7 +51,7 @@ describe('AVALANCHE', () => {
         FeeArraySet: [
           73462130, 73467456, 73468103, 73468556, 73469628, 73471660,
         ],
-        ProtocolFeeSettingsSet: [72302062],
+        ProtocolFeeSettingsSet: [deploymentBlock],
       },
     };
 
@@ -77,7 +78,14 @@ describe('AVALANCHE', () => {
                       feeHelper,
                       feeHelper.addressesSubscribed,
                       (_blockNumber: number) =>
-                        fetchFeeHelperState(feeHelper, _blockNumber),
+                        _blockNumber < deploymentBlock
+                          ? Promise.resolve({
+                              protocolFeePpm: 0,
+                              poolIdToTotalFeePpm: Object.fromEntries(
+                                poolIds.map(id => [id, 0n]),
+                              ),
+                            })
+                          : fetchFeeHelperState(feeHelper, _blockNumber),
                       blockNumber,
                       `${dexKey}_${poolAddress}`,
                       dexHelper.provider,
