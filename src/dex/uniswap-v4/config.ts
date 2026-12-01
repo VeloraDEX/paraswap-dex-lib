@@ -2,6 +2,8 @@ import { DexConfigMap } from '../../types';
 import { Network } from '../../constants';
 import { DexParams, SubgraphPool } from './types';
 import { ArenaHook } from './hooks/arena/arena-hook';
+import { AeroSlipstreamXStocksW1Hook } from './hooks/aero-slipstream-xstocks-w1/aero-slipstream-xstocks-w1-hook';
+import { BASE_STATE_VIEW } from './hooks/aero-slipstream-xstocks-w1/config';
 
 export const UniswapV4Config: DexConfigMap<DexParams> = {
   UniswapV4: {
@@ -19,9 +21,10 @@ export const UniswapV4Config: DexConfigMap<DexParams> = {
       subgraphURL: 'HNCFA9TyBqpo5qpe6QreQABAA1kV8g46mhkCcicu6v2R',
       quoter: '0x0d5e0f971ed27fbff6c2837bf31316121532048d',
       router: '0x6ff5693b99212da76ad316178a184ab56d299b43',
-      stateView: '0xa3c0c9b65bad0b08107aa264b0f3db444b867a71',
+      stateView: BASE_STATE_VIEW,
       skipPoolsWithUnconventionalFees: true,
       stateMulticall: '0x223c5fc295557f634979827728558424cf879d44',
+      supportedHooks: [AeroSlipstreamXStocksW1Hook],
     },
     [Network.OPTIMISM]: {
       poolManager: '0x9a13f98cb987694c9f086b1f5eb990eea8264ec3',
