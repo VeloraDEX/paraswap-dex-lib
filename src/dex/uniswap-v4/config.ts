@@ -2,6 +2,8 @@ import { DexConfigMap } from '../../types';
 import { Network } from '../../constants';
 import { DexParams, SubgraphPool } from './types';
 import { ArenaHook } from './hooks/arena/arena-hook';
+import { PancakeV3Hook } from './hooks/pancake-v3/pancake-v3-hook';
+import { BSC_STATE_VIEW } from './hooks/pancake-v3/config';
 
 export const UniswapV4Config: DexConfigMap<DexParams> = {
   UniswapV4: {
@@ -61,8 +63,9 @@ export const UniswapV4Config: DexConfigMap<DexParams> = {
       subgraphURL: '2qQpC8inZPZL4tYfRQPFGZhsE8mYzE67n5z3Yf5uuKMu',
       quoter: '0x9f75dd27d6664c475b90e105573e550ff69437b0',
       router: '0x1906c1d672b88cd1b9ac7593301ca990f94eae07',
-      stateView: '0xd13dd3d6e93f276fafc9db9e6bb47c1180aee0c4',
+      stateView: BSC_STATE_VIEW,
       stateMulticall: '0x3f5ef7d58ed47135d9911600c1dc1d0f8601b039',
+      supportedHooks: [PancakeV3Hook],
     },
     [Network.UNICHAIN]: {
       poolManager: '0x1f98400000000000000000000000000000000004',
