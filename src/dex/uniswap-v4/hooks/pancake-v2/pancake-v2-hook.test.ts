@@ -478,5 +478,25 @@ describe('PancakeV2Hook (BSC UniswapV2FeeAggregator)', () => {
     expect(topPools[0].connectorTokens[0].liquidityUSD).toBeGreaterThan(
       0 * UNISWAPV4_EFFICIENCY_FACTOR,
     );
+
+    // Top pools for native BNB should also discover USDT/WBNB and SKYAI/WBNB with counterparty connectors
+    const bnbTopPools = await dex.getTopPoolsForToken(ETHER_ADDRESS, 10);
+    expect(bnbTopPools.map(p => p.address).sort()).toEqual(
+      [PANCAKE_V2_POOLS[1].id, PANCAKE_V2_POOLS[2].id].sort(),
+    );
+    const wbnbTopPools = await dex.getTopPoolsForToken(token1.address, 10);
+    expect(bnbTopPools).toEqual(wbnbTopPools);
+    const usdtWbnbTop = bnbTopPools.find(
+      p => p.address === PANCAKE_V2_POOLS[1].id,
+    )!;
+    expect(usdtWbnbTop.connectorTokens[0].address).toBe(
+      PANCAKE_V2_POOLS[1].token0.address,
+    );
+    const skyaiWbnbTop = bnbTopPools.find(
+      p => p.address === PANCAKE_V2_POOLS[2].id,
+    )!;
+    expect(skyaiWbnbTop.connectorTokens[0].address).toBe(
+      PANCAKE_V2_POOLS[2].token0.address,
+    );
   });
 });

@@ -375,10 +375,15 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
     let tokenAddress = _tokenAddress.toLowerCase();
     if (isETHAddress(tokenAddress)) tokenAddress = NULL_ADDRESS;
 
+    const matchesQueriedToken = (address: Address): boolean =>
+      address === tokenAddress ||
+      (tokenAddress === NULL_ADDRESS && address === this.wethAddress) ||
+      (tokenAddress === this.wethAddress && address === NULL_ADDRESS);
+
     const externalPools = this.poolManager.externalLiquidityPools.filter(
       pool =>
-        pool.token0.address === tokenAddress ||
-        pool.token1.address === tokenAddress,
+        matchesQueriedToken(pool.token0.address) ||
+        matchesQueriedToken(pool.token1.address),
     );
     const poolIds = UniswapV4PoolsList[this.network]?.map(p => p.id);
     const hooksToQuery = this.supportedHooks
@@ -454,7 +459,10 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
 
     return liquidity
       .map(({ pool }, i) => {
-        const isToken0 = pool.token0.address === tokenAddress;
+        const isToken0 =
+          pool.token0.address === tokenAddress ||
+          (pool.token1.address !== tokenAddress &&
+            matchesQueriedToken(pool.token0.address));
         const connector = isToken0 ? pool.token1 : pool.token0;
         const token0UsdAmount = usdTokenAmounts[i * 2];
         const token1UsdAmount = usdTokenAmounts[i * 2 + 1];
