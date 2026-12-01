@@ -510,8 +510,19 @@ describe('AeroMetaDEX03VolatileHook (Base AeroMetaDEX03VolatileAggregator)', () 
     expect(topPools.map(p => p.address)).toContain(wethVvv.id);
     const vvvTop = topPools.find(p => p.address === wethVvv.id)!;
     expect(vvvTop.liquidityUSD).toBeGreaterThan(0);
+    expect(vvvTop.connectorTokens[0].address).toBe(token1.address);
     expect(vvvTop.connectorTokens[0].liquidityUSD).toBeGreaterThan(
       0 * UNISWAPV4_EFFICIENCY_FACTOR,
+    );
+
+    // Top pools for native ETH should also discover WETH/VVV with VVV as connector
+    const ethTopPools = await dex.getTopPoolsForToken(ETHER_ADDRESS, 10);
+    expect(ethTopPools.map(p => p.address)).toContain(wethVvv.id);
+    const ethVvvTop = ethTopPools.find(p => p.address === wethVvv.id)!;
+    expect(ethVvvTop.connectorTokens[0].address).toBe(token1.address);
+    expect(ethVvvTop.liquidityUSD).toBe(vvvTop.liquidityUSD);
+    expect(ethVvvTop.connectorTokens[0].liquidityUSD).toBe(
+      vvvTop.connectorTokens[0].liquidityUSD,
     );
   });
 });
