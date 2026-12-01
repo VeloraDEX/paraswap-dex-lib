@@ -1,0 +1,203 @@
+{
+  "blockNumber": 64826074,
+  "hook": "0x2ea1e1cdced53281397ed8a7d768b97bbe6b2888",
+  "factory": "0x8e6a9fcd1d638cc760ffba397605fe3355de76d2",
+  "feePips": "100",
+  "protocolFeeMultiplier": "25",
+  "tokenJar": "0x9bd25e67bf390437c8faf480ac735a27bcf6168c",
+  "isPaused": false,
+  "pools": [
+    {
+      "name": "AERO/USDC",
+      "id": "0x92e2956836548476bf613bb12b80350f22d715075003ee261800e9484ad83e2c",
+      "externalPool": "0xf634058dc94e6bf8e828e27621320c423bc8b18e",
+      "factory": "0x8e6a9fcd1d638cc760ffba397605fe3355de76d2",
+      "token0": "0x3f5bf3edac59d650d8fdf9657a71f2f904a3a4ee",
+      "token1": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+      "sqrtPriceX96": "79228162514264337593543950336",
+      "protocolFee": 0,
+      "poolFeeBps": "31",
+      "reserves": ["28295946403390301487406791", "11419564162817"],
+      "exactIn": [
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000000",
+          "expectedOut": "402284"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000000000000000",
+          "expectedOut": "40228324"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000000000000000",
+          "expectedOut": "4021429773"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "500000000000000000000000",
+          "expectedOut": "197660422154"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000",
+          "expectedOut": "2469919629351440631"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000",
+          "expectedOut": "246989828336191648140"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000000",
+          "expectedOut": "24677655460506264483699"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "500000000000",
+          "expectedOut": "1183309893800968165319158"
+        }
+      ],
+      "exactOut": [
+        {
+          "zeroForOne": true,
+          "amountOut": "1000000",
+          "expectedIn": "2485802179649958352"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "100000000",
+          "expectedIn": "248582375709560566265"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "10000000000",
+          "expectedIn": "24879809050999471015709"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "250000000000",
+          "expectedIn": "635361380557754776174705"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "1000000000000000000",
+          "expectedIn": "404872"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "100000000000000000000",
+          "expectedIn": "40487287"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "10000000000000000000000",
+          "expectedIn": "4050145878"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "250000000000000000000000",
+          "expectedIn": "102120200949"
+        }
+      ]
+    },
+    {
+      "name": "WETH/VVV",
+      "id": "0x13962fc6b01d2894daacb9e6979fa50a97abf71a4b2fd4726e49085eae08597e",
+      "externalPool": "0xcfc7dc24e9d302976f0b1efb90a4d9b22b54b2a5",
+      "factory": "0x8e6a9fcd1d638cc760ffba397605fe3355de76d2",
+      "token0": "0x4200000000000000000000000000000000000006",
+      "token1": "0xacfe6019ed1a7dc6f7b508c02d1b04ec88cc21bf",
+      "sqrtPriceX96": "79228162514264337593543950336",
+      "protocolFee": 0,
+      "poolFeeBps": "30",
+      "reserves": ["2275793788209208719046", "153580615382590881292586"],
+      "exactIn": [
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000000000",
+          "expectedOut": "672749401159108905"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000000",
+          "expectedOut": "67245775212184784123"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000000000000",
+          "expectedOut": "669817950301154603821"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000000000000000",
+          "expectedOut": "6445167834537212911913"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000000000000000",
+          "expectedOut": "14772207916089490"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000000000000000",
+          "expectedOut": "1476272029085712421"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000000000000000000",
+          "expectedOut": "14677024901623697215"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000000000000000000",
+          "expectedOut": "138717882833805114725"
+        }
+      ],
+      "exactOut": [
+        {
+          "zeroForOne": true,
+          "amountOut": "1000000000000000000",
+          "expectedIn": "14864407598292872"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "100000000000000000000",
+          "expectedIn": "1487399658525916965"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "1000000000000000000000",
+          "expectedIn": "14961740001825911309"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "5000000000000000000000",
+          "expectedIn": "76822864056850791783"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "10000000000000000",
+          "expectedIn": "676945456304977592"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "500000000000000000",
+          "expectedIn": "33854562784927607504"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "5000000000000000000",
+          "expectedIn": "339216586185305616937"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "50000000000000000000",
+          "expectedIn": "3460754009524299372712"
+        }
+      ]
+    }
+  ]
+}
