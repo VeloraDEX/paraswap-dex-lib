@@ -1,0 +1,301 @@
+{
+  "blockNumber": 136862488,
+  "hook": "0x3f9d7e91f1883058b44287c9c2d3ec0009982888",
+  "feePips": 300,
+  "pairFeeNumerator": 9975,
+  "protocolFeeMultiplier": 25,
+  "tokenJar": "0xc6ae6373cecc9e595a6c8b9fe581925a8c84f70a",
+  "pools": [
+    {
+      "name": "USDT/EVAA",
+      "id": "0x85f1b5d9f0b61e40c94e6b72bb18433f9a73672850c2158953954ada32f2733d",
+      "pair": "0x89d2ff2254a5a1a02631c07b5f84b26b246a7e87",
+      "token0": "0x55d398326f99059ff775485246999027b3197955",
+      "token1": "0xaa036928c9c0df07d525b55ea8ee690bb5a628c1",
+      "sqrtPriceX96": "79228162514264337593543950336",
+      "protocolFee": 0,
+      "reserves": [
+        "135153169683074454654551",
+        "8758620661717192810221"
+      ],
+      "exactIn": [
+        {
+          "zeroForOne": true,
+          "amountIn": "1351531696830744546",
+          "expectedOut": "87340159710205700"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "135153169683074454654",
+          "expectedOut": "8725399506821826187"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "1351531696830744546545",
+          "expectedOut": "86478408800513685569"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "13515316968307445465455",
+          "expectedOut": "794189869773119432439"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "87586206617171928",
+          "expectedOut": "1347734978071984815"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "8758620661717192810",
+          "expectedOut": "134640538235948749606"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "87586206617171928102",
+          "expectedOut": "1334437408577827257972"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "875862066171719281022",
+          "expectedOut": "12255043616534585904737"
+        }
+      ],
+      "exactOut": [
+        {
+          "zeroForOne": true,
+          "amountOut": "87586206617171928",
+          "expectedIn": "1355339149452866268"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "8758620661717192810",
+          "expectedIn": "135668268180287962969"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "87586206617171928102",
+          "expectedIn": "1369019899279110726732"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "875862066171719281022",
+          "expectedIn": "15059675384200687854400"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "1351531696830744546",
+          "expectedIn": "87832949133702053"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "135153169683074454654",
+          "expectedIn": "8792001694149454753"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "1351531696830744546545",
+          "expectedIn": "88719532100101651626"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "13515316968307445465455",
+          "expectedIn": "975944436139497661596"
+        }
+      ]
+    },
+    {
+      "name": "USDT/WBNB",
+      "id": "0x1666a12b1e297ed26e74758f2b6bd75cf9218ae3a2be38729b7797ab4b065618",
+      "pair": "0x16b9a82891338f9ba80e2d6970fdda79d1eb0dae",
+      "token0": "0x55d398326f99059ff775485246999027b3197955",
+      "token1": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+      "sqrtPriceX96": "79228162514264337593543950336",
+      "protocolFee": 0,
+      "reserves": [
+        "7446388541791782971626929",
+        "13195692227009478349657"
+      ],
+      "exactIn": [
+        {
+          "zeroForOne": true,
+          "amountIn": "74463885417917829716",
+          "expectedOut": "131586229282793125"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "7446388541791782971626",
+          "expectedOut": "13145641408238304359"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "74463885417917829716269",
+          "expectedOut": "130287919854877814474"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "744638854179178297162692",
+          "expectedOut": "1196522317394227967028"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "131956922270094783",
+          "expectedOut": "74254701696012305229"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "13195692227009478349",
+          "expectedOut": "7418144639388382411319"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "131956922270094783496",
+          "expectedOut": "73522059839760116073288"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1319569222700947834965",
+          "expectedOut": "675202931454073409696751"
+        }
+      ],
+      "exactOut": [
+        {
+          "zeroForOne": true,
+          "amountOut": "131956922270094783",
+          "expectedIn": "74673660531925627748"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "13195692227009478349",
+          "expectedIn": "7474768368595246974830"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "131956922270094783496",
+          "expectedIn": "75427414061999324587663"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "1319569222700947834965",
+          "expectedIn": "829726705536964894353997"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "74463885417917829716",
+          "expectedIn": "132328663259138939"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "7446388541791782971626",
+          "expectedIn": "13245983916444238011"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "74463885417917829716269",
+          "expectedIn": "133664384534231186228"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "744638854179178297162692",
+          "expectedIn": "1470352799527938257298"
+        }
+      ]
+    },
+    {
+      "name": "SKYAI/WBNB",
+      "id": "0xc4579c0eedba65eb6ba75adc3ed8cef51364d7e68c01b835f5cf1023199347e1",
+      "pair": "0xbc42145d5a574ede9b8860fca2a49eb7b239efa5",
+      "token0": "0x92aa03137385f18539301349dcfc9ebc923ffb10",
+      "token1": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+      "sqrtPriceX96": "79228162514264337593543950336",
+      "protocolFee": 0,
+      "reserves": [
+        "69844799404196494666986069",
+        "4058230690207849858961"
+      ],
+      "exactIn": [
+        {
+          "zeroForOne": true,
+          "amountIn": "698447994041964946669",
+          "expectedOut": "40468303208158354"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "69844799404196494666986",
+          "expectedOut": "4042837957086092158"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "698447994041964946669860",
+          "expectedOut": "40069018420736013616"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "6984479940419649466698606",
+          "expectedOut": "367980967306050060035"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "40582306902078498",
+          "expectedOut": "696485916047630391060"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "4058230690207849858",
+          "expectedOut": "69579880418746597881426"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "40582306902078498589",
+          "expectedOut": "689613964201730712426079"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "405823069020784985896",
+          "expectedOut": "6333192666466405785794399"
+        }
+      ],
+      "exactOut": [
+        {
+          "zeroForOne": true,
+          "amountOut": "40582306902078498",
+          "expectedIn": "700415619109557970090"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "4058230690207849858",
+          "expectedIn": "70110993318076903118005"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "40582306902078498589",
+          "expectedIn": "707485591863831496143159"
+        },
+        {
+          "zeroForOne": true,
+          "amountOut": "405823069020784985896",
+          "expectedIn": "7782577417668489849377550"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "698447994041964946669",
+          "expectedIn": "40696632900638796"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "69844799404196494666986",
+          "expectedIn": "4073697501195513927"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "698447994041964946669860",
+          "expectedIn": "41107423405516416676"
+        },
+        {
+          "zeroForOne": false,
+          "amountOut": "6984479940419649466698606",
+          "expectedIn": "452195364504163583235"
+        }
+      ]
+    }
+  ]
+}
