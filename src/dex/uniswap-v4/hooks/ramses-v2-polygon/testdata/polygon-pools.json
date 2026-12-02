@@ -1,0 +1,111 @@
+{
+  "network": 137,
+  "blockNumber": 98355065,
+  "hook": "0x2dad63977eb7f223445f2bf52f0b506999e92888",
+  "stateView": "0x5ea1bd7974c8a611cbab0bdcafcb1d9cc9b3ba5a",
+  "quoter": "0xb3d5c3dfc3a7aebff71895a7191796bffc2c81b9",
+  "feePips": 50,
+  "protocolFeeMultiplier": 25,
+  "tokenJar": "0xc6ae6373cecc9e595a6c8b9fe581925a8c84f70a",
+  "pools": [
+    {
+      "id": "0x35ade37da73c6d1c42cd52c21d1aa324858aab03b447494b3a68505dc6ddc0b0",
+      "externalPool": "0x7bcd99ae248e86ecab7a5b23451d73825117f54d",
+      "token0": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
+      "token1": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+      "tickSpacing": 1,
+      "fee": 14,
+      "v4SqrtPriceX96": "79228162514264337593543950336",
+      "protocolFee": 0,
+      "sqrtPriceX96": "79227746144540409199749952753",
+      "tick": -1,
+      "liquidity": "2872884358873866",
+      "unlocked": true,
+      "balances": ["155978585230", "128774877646"],
+      "tickBitmap": {
+        "0": "3",
+        "1": "0",
+        "-3": "0",
+        "-2": "0",
+        "-1": "57896044618658097711785492504343953926634992332820282019728792003956564819968"
+      },
+      "ticks": {
+        "0": "-59855975442100",
+        "1": "-2813028376517170",
+        "-1": "2872884351959270"
+      },
+      "quotes": [
+        {
+          "zeroForOne": true,
+          "amountIn": "10000",
+          "expectedOut": "9998"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000",
+          "expectedOut": "999926"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000",
+          "expectedOut": "99992546"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000",
+          "expectedOut": "9999220102"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "50000000000",
+          "expectedOut": "49995404428"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000000",
+          "expectedOut": "99989068700"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000",
+          "expectedOut": "9999"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000",
+          "expectedOut": "999947"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000",
+          "expectedOut": "99994648"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000000",
+          "expectedOut": "9999430302"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "50000000000",
+          "expectedOut": "49996446378"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000000",
+          "expectedOut": "99991117208"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "129000000000",
+          "expectedOut": "128987211995"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "155000000000",
+          "expectedOut": "154983202523"
+        }
+      ]
+    }
+  ]
+}
