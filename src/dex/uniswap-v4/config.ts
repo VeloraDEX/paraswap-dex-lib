@@ -2,6 +2,8 @@ import { DexConfigMap } from '../../types';
 import { Network } from '../../constants';
 import { DexParams, SubgraphPool } from './types';
 import { ArenaHook } from './hooks/arena/arena-hook';
+import { WooFiPolygonHook } from './hooks/woofi-polygon/woofi-polygon-hook';
+import { POLYGON_STATE_VIEW } from './hooks/woofi-polygon/config';
 
 export const UniswapV4Config: DexConfigMap<DexParams> = {
   UniswapV4: {
@@ -44,8 +46,9 @@ export const UniswapV4Config: DexConfigMap<DexParams> = {
       subgraphURL: 'CwpebM66AH5uqS5sreKij8yEkkPcHvmyEs7EwFtdM5ND',
       quoter: '0xb3d5c3dfc3a7aebff71895a7191796bffc2c81b9',
       router: '0x1095692a6237d83c6a72f3f5efedb9a670c49223',
-      stateView: '0x5ea1bd7974c8a611cbab0bdcafcb1d9cc9b3ba5a',
+      stateView: POLYGON_STATE_VIEW,
       stateMulticall: '0xA97349A3e17463EA840867937605Bb1D80cd2EE3',
+      supportedHooks: [WooFiPolygonHook],
     },
     [Network.AVALANCHE]: {
       poolManager: '0x06380c0e0912312b5150364b9dc4542ba0dbbc85',

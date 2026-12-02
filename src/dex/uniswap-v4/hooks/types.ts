@@ -1,4 +1,4 @@
-import { PoolKey } from '../types';
+import { PoolKey, SubgraphConnectorPool } from '../types';
 import { IDexHelper } from '../../../dex-helper';
 import { Network } from '../../../constants';
 import { Logger } from '../../../types';
@@ -140,3 +140,25 @@ export type HookConstructor = new (
   network: Network,
   logger: Logger,
 ) => IBaseHook;
+
+export interface IExternalLiquidityHook extends IBaseHook {
+  readonly pools: readonly SubgraphConnectorPool[];
+
+  getReserves(
+    poolId: string,
+    blockNumber: number,
+  ): Promise<readonly [bigint, bigint] | null>;
+
+  quoteExactInput(
+    poolId: string,
+    zeroForOne: boolean,
+    amounts: bigint[],
+    blockNumber: number,
+  ): Promise<{ prices: bigint[]; gasCost: number } | null>;
+}
+
+export function isExternalLiquidityHook(
+  hook: IBaseHook,
+): hook is IExternalLiquidityHook {
+  return 'quoteExactInput' in hook;
+}
