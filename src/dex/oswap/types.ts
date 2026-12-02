@@ -9,6 +9,14 @@ export type OSwapPoolState = {
   balance1: string;
   withdrawsQueued: string;
   withdrawsClaimed: string;
+  // Multi-asset ARM state; balances returned by getReserves are already net of LP claims.
+  buyPrice?: string;
+  sellPrice?: string;
+  buyLiquidityRemaining?: string;
+  sellLiquidityRemaining?: string;
+  peggedToLiquidityAsset?: boolean;
+  adapter?: Address;
+  paused?: boolean;
   // ERC4626 vault state (only for pools that use ERC4626 conversion)
   totalAssets?: string;
   totalShares?: string;
@@ -33,6 +41,9 @@ export type OSwapPool = {
   token0: Address;
   token1: Address;
   erc4626?: OSwapERC4626Config;
+  multiAsset?: boolean;
+  token0Decimals?: number;
+  token1Decimals?: number;
 };
 
 export type DexParams = {

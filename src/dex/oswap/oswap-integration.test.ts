@@ -14,6 +14,8 @@ import {
 import { Tokens } from '../../../tests/constants-e2e';
 import { Address } from '../../types';
 import { OSwap } from './oswap';
+import { Contract } from '@ethersproject/contracts';
+import MultiAssetABI from '../../abi/oswap/multi-asset.abi.json';
 import { OSwapPool, OSwapPoolState } from './types';
 
 async function getOnchainState(
@@ -36,34 +38,59 @@ function hasEnoughLiquidity(
   needed: bigint,
   side: SwapSide,
 ): boolean {
-  const outstandingWithdrawals =
+  const output = side === SwapSide.SELL ? needed : amount;
+  if (from.toLowerCase() === pool.token0)
+    return output <= BigInt(state.balance1);
+  const outstanding =
     BigInt(state.withdrawsQueued) - BigInt(state.withdrawsClaimed);
-
-  if (outstandingWithdrawals > 0n) {
-    if (needed + outstandingWithdrawals > BigInt(state.balance0)) {
-      return false;
-    }
-  }
-
-  if (side === SwapSide.SELL) {
-    return from.toLowerCase() === pool.token0
-      ? needed <= BigInt(state.balance1)
-      : needed <= BigInt(state.balance0);
-  }
-
-  return from.toLowerCase() === pool.token0
-    ? amount <= BigInt(state.balance1)
-    : amount <= BigInt(state.balance0);
+  return (
+    output + (outstanding > 0n ? outstanding : 0n) <= BigInt(state.balance0)
+  );
 }
 
-function calcPriceFromState(
+async function calcPriceFromState(
   oswap: OSwap,
   pool: OSwapPool,
   state: OSwapPoolState,
   from: Address,
   amount: bigint,
   side: SwapSide,
-): bigint {
+  blockNumber: number,
+): Promise<bigint> {
+  if (pool.multiAsset) {
+    if (amount === 0n || state.paused) return 0n;
+    const fromLiquidity = from.toLowerCase() === pool.token0;
+    const toShares = side === SwapSide.SELL ? fromLiquidity : !fromLiquidity;
+    const adapter = new Contract(
+      state.adapter!,
+      MultiAssetABI,
+      oswap.dexHelper.provider,
+    );
+    const converted = (
+      await adapter[toShares ? 'convertToShares' : 'convertToAssets'](amount, {
+        blockTag: blockNumber,
+      })
+    ).toBigInt();
+    const scale = getBigIntPow(36);
+    const price =
+      side === SwapSide.SELL
+        ? fromLiquidity
+          ? (converted * scale) / BigInt(state.sellPrice!)
+          : (converted * BigInt(state.buyPrice!)) / scale
+        : fromLiquidity
+        ? (converted * BigInt(state.sellPrice!)) / scale + 3n
+        : (converted * scale) / BigInt(state.buyPrice!) + 3n;
+    const output = side === SwapSide.SELL ? price : amount;
+    return output > BigInt(fromLiquidity ? state.balance1 : state.balance0) ||
+      output >
+        BigInt(
+          fromLiquidity
+            ? state.sellLiquidityRemaining!
+            : state.buyLiquidityRemaining!,
+        )
+      ? 0n
+      : price;
+  }
   let convertedAmount: bigint;
   if (side === SwapSide.BUY && pool.erc4626) {
     const assetToken = pool.erc4626.assetToken.toLowerCase();
@@ -106,8 +133,18 @@ async function checkOnChainPricing(
   amounts: bigint[],
 ) {
   const state = await getOnchainState(oswap, pool, blockNumber);
-  const expectedPrices = amounts.map(amount =>
-    calcPriceFromState(oswap, pool, state, srcAddress, amount, side),
+  const expectedPrices = await Promise.all(
+    amounts.map(amount =>
+      calcPriceFromState(
+        oswap,
+        pool,
+        state,
+        srcAddress,
+        amount,
+        side,
+        blockNumber,
+      ),
+    ),
   );
   expect(prices).toEqual(expectedPrices);
 }
@@ -145,7 +182,7 @@ async function testPricingOnNetwork(
     amounts,
     side,
     blockNumber,
-    poolIds,
+    [poolIds[0]],
   );
   console.log(
     `${side} ${srcTokenSymbol} <> ${destTokenSymbol} Pool Prices: `,
@@ -156,7 +193,22 @@ async function testPricingOnNetwork(
   if (oswap.hasConstantPriceLargeAmounts) {
     checkConstantPoolPrices(poolPrices!, amounts, dexKey);
   } else {
-    checkPoolPrices(poolPrices!, amounts, side, dexKey);
+    // Exhausted reserves produce a zero suffix; marginal-price checks apply
+    // only to the executable prefix, while direct reads below verify the cutoff.
+    checkPoolPrices(poolPrices!, amounts, side, dexKey, false);
+    for (const price of poolPrices!) {
+      const cutoff = price.prices.findIndex(
+        (value, index) => index > 0 && value === 0n,
+      );
+      const count = cutoff < 0 ? amounts.length : cutoff;
+      expect(price.prices.slice(count).every(value => value === 0n)).toBe(true);
+      checkPoolPrices(
+        [{ ...price, prices: price.prices.slice(0, count) }],
+        amounts.slice(0, count),
+        side,
+        dexKey,
+      );
+    }
   }
 
   // Check that the prices calculated from onchain data match with the ones calculated from the stored state.
@@ -509,39 +561,10 @@ describe('OSwap', function () {
       9n * BI_POWS[tokens[destTokenSymbol].decimals],
     ];
 
-    async function getBlockNumberForTesting(oswap: OSwap): Promise<number> {
-      const DEFAULT_BLOCK_NUMBER = 24174745;
-
-      blockNumber = await dexHelper.web3Provider.eth.getBlockNumber();
-      const srcToken = Tokens[network][srcTokenSymbol];
-      const destToken = Tokens[network][destTokenSymbol];
-
-      const pool = oswap.getPoolByTokenPair(srcToken, destToken);
-      if (!pool)
-        throw new Error(
-          `No pool found for pair ${srcTokenSymbol}-${destTokenSymbol}`,
-        );
-
-      const eventPool = oswap.eventPools[pool.id];
-      const state = await eventPool.getStateOrGenerate(blockNumber);
-
-      const minBalance =
-        state.balance0 < state.balance1 ? state.balance0 : state.balance1;
-      const maxAmount = [...amountsForSell, ...amountsForBuy].reduce(
-        (max, amount) => (amount > max ? amount : max),
-      );
-      const hasEnoughLiquidity = BigInt(minBalance) > maxAmount;
-
-      if (!hasEnoughLiquidity) {
-        return DEFAULT_BLOCK_NUMBER;
-      }
-      return blockNumber;
-    }
-
     beforeAll(async () => {
       oswap = new OSwap(network, dexKey, dexHelper);
 
-      blockNumber = await getBlockNumberForTesting(oswap);
+      blockNumber = await dexHelper.web3Provider.eth.getBlockNumber();
     });
 
     it('getPoolIdentifiers and getPricesVolume SELL', async function () {

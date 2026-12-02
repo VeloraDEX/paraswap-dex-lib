@@ -337,6 +337,13 @@ export class TenderlySimulator {
       save_if_fails: true,
       state_objects: request.stateOverride,
       block_number: request.blockNumber,
+      ...(request.timestamp === undefined
+        ? {}
+        : {
+            block_header: {
+              timestamp: ethers.utils.hexValue(request.timestamp),
+            },
+          }),
     };
 
     console.log('Sending transaction simulation with params:');
@@ -374,6 +381,13 @@ export class TenderlySimulator {
       save_if_fails: true,
       state_objects: request.stateOverride,
       block_number: request.blockNumber,
+      ...(request.timestamp === undefined
+        ? {}
+        : {
+            block_header: {
+              timestamp: ethers.utils.hexValue(request.timestamp),
+            },
+          }),
     };
 
     console.log('Sending transaction simulation with params:');

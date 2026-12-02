@@ -31,6 +31,7 @@ import {
 } from '../simple-exchange';
 import { OSwapConfig, Adapters, OSWAP_GAS_COST } from './config';
 import { OSwapEventPool } from './oswap-pool';
+import { OSwapMultiAssetPool } from './oswap-multi-asset-pool';
 import OSwapABI from '../../abi/oswap/oswap.abi.json';
 import { extractReturnAmountPosition } from '../../executor/utils';
 import { applyTransferFee } from '../../lib/token-transfer-fee';
@@ -72,7 +73,8 @@ export class OSwap extends SimpleExchange implements IDex<OSwapData> {
 
     // Create an OSwapEventPool per pool, to track each pool's state by subscribing to on-chain events.
     for (const pool of this.pools) {
-      this.eventPools[pool.id] = new OSwapEventPool(
+      const Pool = pool.multiAsset ? OSwapMultiAssetPool : OSwapEventPool;
+      this.eventPools[pool.id] = new Pool(
         dexKey,
         pool,
         network,
@@ -89,7 +91,7 @@ export class OSwap extends SimpleExchange implements IDex<OSwapData> {
   }
 
   // Returns the pool matching the specified token pair or null if none found.
-  // Note: OSwap V1 does not support more than 1 pool per pair.
+  // Kept for callers that need the first pool; pricing considers every matching pool.
   getPoolByTokenPair(srcToken: Token, destToken: Token): OSwapPool | null {
     const srcAddress = srcToken.address.toLowerCase();
     const destAddress = destToken.address.toLowerCase();
@@ -137,8 +139,15 @@ export class OSwap extends SimpleExchange implements IDex<OSwapData> {
     side: SwapSide,
     blockNumber: number,
   ): Promise<string[]> {
-    const pool = this.getPoolByTokenPair(srcToken, destToken);
-    return pool ? [pool.id] : [];
+    return this.pools
+      .filter(
+        pool =>
+          (srcToken.address.toLowerCase() === pool.token0 &&
+            destToken.address.toLowerCase() === pool.token1) ||
+          (srcToken.address.toLowerCase() === pool.token1 &&
+            destToken.address.toLowerCase() === pool.token0),
+      )
+      .map(pool => pool.id);
   }
 
   // Convert amount using pool-specific logic.
@@ -255,24 +264,13 @@ export class OSwap extends SimpleExchange implements IDex<OSwapData> {
     needed: bigint,
     side: SwapSide,
   ): boolean {
-    const outstandingWithdrawals =
+    const fromLiquidity = from.address.toLowerCase() === pool.token0;
+    const output = side === SwapSide.SELL ? needed : amount;
+    if (fromLiquidity) return output <= BigInt(state.balance1);
+    const outstanding =
       BigInt(state.withdrawsQueued) - BigInt(state.withdrawsClaimed);
-
-    if (outstandingWithdrawals > 0n) {
-      if (needed + outstandingWithdrawals > BigInt(state.balance0)) {
-        return false;
-      }
-    }
-
-    if (side === SwapSide.SELL) {
-      return from.address.toLowerCase() === pool.token0
-        ? needed <= BigInt(state.balance1)
-        : needed <= BigInt(state.balance0);
-    }
-
-    return from.address.toLowerCase() === pool.token0
-      ? amount <= BigInt(state.balance1)
-      : amount <= BigInt(state.balance0);
+    const reserved = outstanding > 0n ? outstanding : 0n;
+    return output + reserved <= BigInt(state.balance0);
   }
 
   // Returns pool prices for amounts.
@@ -293,14 +291,41 @@ export class OSwap extends SimpleExchange implements IDex<OSwapData> {
       destDexFee: 0,
     },
   ): Promise<null | ExchangePrices<OSwapData>> {
+    const ids = await this.getPoolIdentifiers(
+      srcToken,
+      destToken,
+      side,
+      blockNumber,
+    );
+    const results = await Promise.all(
+      ids
+        .filter(id => !limitPools || limitPools.includes(id))
+        .map(id =>
+          this.getPricesVolumeForPool(
+            this.getPoolById(id)!,
+            srcToken,
+            destToken,
+            amounts,
+            side,
+            blockNumber,
+            transferFees,
+          ),
+        ),
+    );
+    const prices = results.flatMap(result => result ?? []);
+    return prices.length ? prices : null;
+  }
+
+  private async getPricesVolumeForPool(
+    pool: OSwapPool,
+    srcToken: Token,
+    destToken: Token,
+    amounts: bigint[],
+    side: SwapSide,
+    blockNumber: number,
+    transferFees: TransferFeeParams,
+  ): Promise<null | ExchangePrices<OSwapData>> {
     try {
-      // Get the pool to use.
-      const pool = this.getPoolByTokenPair(srcToken, destToken);
-      if (!pool) return null;
-
-      // Make sure the pool meets the optional limitPools filter.
-      if (limitPools && !limitPools.includes(pool.id)) return null;
-
       const eventPool = this.eventPools[pool.id];
 
       if (!eventPool) {
@@ -312,19 +337,28 @@ export class OSwap extends SimpleExchange implements IDex<OSwapData> {
       const state = await eventPool.getStateOrGenerate(blockNumber);
 
       // Calculate the prices
-      const unitAmount = getBigIntPow(18);
-      const unitPrice = this.calcPrice(
-        pool,
-        state,
-        srcToken,
-        unitAmount,
-        side,
-        false,
+      const unitAmount = getBigIntPow(
+        side === SwapSide.SELL ? srcToken.decimals : destToken.decimals,
       );
+      let unitPrice = pool.multiAsset
+        ? 0n
+        : this.calcPrice(pool, state, srcToken, unitAmount, side, false);
 
-      const prices = amounts.map(amount =>
-        this.calcPrice(pool, state, srcToken, amount, side),
-      );
+      let prices = pool.multiAsset
+        ? []
+        : amounts.map(amount =>
+            this.calcPrice(pool, state, srcToken, amount, side),
+          );
+
+      if (eventPool instanceof OSwapMultiAssetPool) {
+        [unitPrice, ...prices] = await eventPool.prices(
+          state,
+          srcToken.address.toLowerCase() === pool.token0,
+          [unitAmount, ...amounts],
+          side,
+          blockNumber,
+        );
+      }
 
       const [unitPriceWithFee, ...pricesWithFee] = applyTransferFee(
         [unitPrice, ...prices],
@@ -495,15 +529,34 @@ export class OSwap extends SimpleExchange implements IDex<OSwapData> {
       return [
         {
           dex: this.dexKey,
-          id: pool.address,
+          id: pool.multiAsset ? pool.id : pool.address,
           address: pool.address,
           reserves: toReserves(
             [pool.token0, pool.token1],
-            [BigInt(state.balance0), BigInt(state.balance1)],
+            pool.multiAsset
+              ? [
+                  state.paused
+                    ? 0n
+                    : this.minReserve(
+                        state.balance0,
+                        state.buyLiquidityRemaining!,
+                      ),
+                  state.paused
+                    ? 0n
+                    : this.minReserve(
+                        state.balance1,
+                        state.sellLiquidityRemaining!,
+                      ),
+                ]
+              : [BigInt(state.balance0), BigInt(state.balance1)],
           ),
         },
       ];
     });
+  }
+
+  private minReserve(balance: string, limit: string): bigint {
+    return BigInt(balance) < BigInt(limit) ? BigInt(balance) : BigInt(limit);
   }
 
   // Returns a list of top pools based on liquidity. Max
@@ -541,8 +594,8 @@ export class OSwap extends SimpleExchange implements IDex<OSwapData> {
         address: pool.address,
         connectorTokens: [
           pool.token0 === tokenAddress.toLowerCase()
-            ? { address: pool.token1, decimals: 18 }
-            : { address: pool.token0, decimals: 18 },
+            ? { address: pool.token1, decimals: pool.token1Decimals ?? 18 }
+            : { address: pool.token0, decimals: pool.token0Decimals ?? 18 },
         ],
         liquidityUSD: usdAmounts[i * 2] + usdAmounts[i * 2 + 1],
       }))

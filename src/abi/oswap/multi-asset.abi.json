@@ -1,0 +1,10 @@
+[
+  "function baseAssetConfigs(address) view returns (uint128,uint128,uint128,uint128,uint128,uint128,bool,uint8,address)",
+  "function getReserves(address) view returns (uint256,uint256)",
+  "function paused() view returns (bool)",
+  "function convertToAssets(uint256) view returns (uint256)",
+  "function convertToShares(uint256) view returns (uint256)",
+  "event TraderateChanged(address indexed asset,uint256 buyPrice,uint256 sellPrice,uint256 buyLiquidityRemaining,uint256 sellLiquidityRemaining)",
+  "event Paused(address indexed account)",
+  "event Unpaused(address indexed account)"
+]
