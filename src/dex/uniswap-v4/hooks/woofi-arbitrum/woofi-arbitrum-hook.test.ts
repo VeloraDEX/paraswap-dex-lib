@@ -30,6 +30,7 @@ import { WooFiArbitrumHook } from './woofi-arbitrum-hook';
 import fixture from './testdata/arbitrum-pools.json';
 
 const WETH_ARBITRUM = '0x82af49447d8a07e3bd95bd0d56f35241523fbab1';
+const ARBITRUM_MULTICALL = '0x7ecfbaa8742fdf5756dac92fbc8b90a19b8815bf';
 const TEST_TOKEN_JAR = '0x2222222222222222222222222222222222222222';
 
 const noopLogger = {
@@ -48,7 +49,13 @@ function createMockDexHelper(
       data: {
         network: Network.ARBITRUM,
         wrappedNativeTokenAddress: WETH_ARBITRUM,
+        multicallV2Address: ARBITRUM_MULTICALL,
         isHTTPS: false,
+      },
+    },
+    multiContract: {
+      options: {
+        address: ARBITRUM_MULTICALL,
       },
     },
     cache: {
@@ -103,6 +110,9 @@ const wooExtraIface = new Interface([
 ]);
 const oracleExtraIface = new Interface([
   'function staleDuration() view returns (uint256)',
+]);
+const multicallIface = new Interface([
+  'function getCurrentBlockTimestamp() view returns (uint256)',
 ]);
 const stateViewIface = new Interface([
   'function getSlot0(bytes32) view returns (uint160 sqrtPriceX96, int24 tick, uint24 protocolFee, uint24 lpFee)',
@@ -178,6 +188,7 @@ type MockRpcOverrides = {
   tokenJar?: string;
   polledTokenJar?: string;
   woFeasibleOverride?: Record<string, boolean>;
+  blockTimestamp?: number | string | bigint;
   failOnce?: boolean;
 };
 
@@ -304,6 +315,17 @@ function createMockAggregate(overrides: MockRpcOverrides = {}) {
           ]);
         } else {
           throw new Error(`Unexpected wooracle call ${selector}`);
+        }
+      } else if (target === ARBITRUM_MULTICALL) {
+        if (
+          selector === multicallIface.getSighash('getCurrentBlockTimestamp')
+        ) {
+          raw = multicallIface.encodeFunctionResult(
+            'getCurrentBlockTimestamp',
+            [overrides.blockTimestamp ?? fixture.blockTimestamp],
+          );
+        } else {
+          throw new Error(`Unexpected multicall call ${selector}`);
         }
       } else if (target === ARBITRUM_STATE_VIEW) {
         const [poolId] = stateViewIface.decodeFunctionData(
@@ -641,6 +663,65 @@ describe('WooFiArbitrumHook (Arbitrum WooPPV2Aggregator)', () => {
     );
     expect(retry).not.toBeNull();
     expect(retry!.prices[0]).toBe(BigInt(arbUsdc.quotes[2].amountOut));
+  });
+
+  it('populates blockTimestamp from multicall and rejects stale live snapshots even when woFeasible is true', async () => {
+    const arbUsdc = fixture.pools[0];
+    const baseToken =
+      arbUsdc.token0 === fixture.quoteToken ? arbUsdc.token1 : arbUsdc.token0;
+    const amountIn = BigInt(arbUsdc.quotes[2].amountIn);
+    const maxFreshTimestamp =
+      BigInt(fixture.oracleTimestamp) + BigInt(fixture.staleDuration);
+
+    // At the exact boundary (blockTimestamp === oracleTimestamp + staleDuration), snapshot is fresh.
+    const freshAggregate = createMockAggregate({
+      blockTimestamp: maxFreshTimestamp,
+      woFeasibleOverride: { [baseToken]: true },
+    });
+    const freshHook = new WooFiArbitrumHook(
+      createMockDexHelper(freshAggregate),
+      Network.ARBITRUM,
+      noopLogger,
+    );
+    const freshQuote = await freshHook.quoteExactInput(
+      arbUsdc.id,
+      true,
+      [amountIn],
+      fixture.block,
+    );
+    expect(freshQuote).not.toBeNull();
+    expect(freshQuote!.prices[0]).toBe(BigInt(arbUsdc.quotes[2].amountOut));
+    expect(
+      freshAggregate.mock.calls.some(([calls]: [MultiCallParams<unknown>[]]) =>
+        calls.some(
+          c =>
+            c.target.toLowerCase() === ARBITRUM_MULTICALL &&
+            c.callData ===
+              multicallIface.encodeFunctionData('getCurrentBlockTimestamp', []),
+        ),
+      ),
+    ).toBe(true);
+
+    // One second past staleDuration, live snapshot must be rejected even with woFeasible === true.
+    const staleHook = new WooFiArbitrumHook(
+      createMockDexHelper(
+        createMockAggregate({
+          blockTimestamp: maxFreshTimestamp + 1n,
+          woFeasibleOverride: { [baseToken]: true },
+        }),
+      ),
+      Network.ARBITRUM,
+      noopLogger,
+    );
+    expect(await staleHook.getReserves(arbUsdc.id, fixture.block)).toBeNull();
+    expect(
+      await staleHook.quoteExactInput(
+        arbUsdc.id,
+        true,
+        [amountIn],
+        fixture.block,
+      ),
+    ).toBeNull();
   });
 
   it('integrates with UniswapV4 on Arbitrum for SELL quotes, BUY rejection, prefunded calldata, multi-hop PathKey.hooks, and getTopPoolsForToken', async () => {
