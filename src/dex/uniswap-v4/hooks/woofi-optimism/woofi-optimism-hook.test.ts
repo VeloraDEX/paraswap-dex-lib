@@ -30,6 +30,7 @@ import { WooFiOptimismHook } from './woofi-optimism-hook';
 import fixture from './testdata/optimism-pools.json';
 
 const WETH_OPTIMISM = '0x4200000000000000000000000000000000000006';
+const OPTIMISM_MULTICALL = '0x2dc0e2aa608532da689e89e237df582b783e552c';
 const TEST_TOKEN_JAR = '0x2222222222222222222222222222222222222222';
 
 const noopLogger = {
@@ -48,7 +49,13 @@ function createMockDexHelper(
       data: {
         network: Network.OPTIMISM,
         wrappedNativeTokenAddress: WETH_OPTIMISM,
+        multicallV2Address: OPTIMISM_MULTICALL,
         isHTTPS: false,
+      },
+    },
+    multiContract: {
+      options: {
+        address: OPTIMISM_MULTICALL,
       },
     },
     cache: {
@@ -103,6 +110,9 @@ const wooExtraIface = new Interface([
 ]);
 const oracleExtraIface = new Interface([
   'function staleDuration() view returns (uint256)',
+]);
+const multicallIface = new Interface([
+  'function getCurrentBlockTimestamp() view returns (uint256)',
 ]);
 const stateViewIface = new Interface([
   'function getSlot0(bytes32) view returns (uint160 sqrtPriceX96, int24 tick, uint24 protocolFee, uint24 lpFee)',
@@ -178,6 +188,7 @@ type MockRpcOverrides = {
   tokenJar?: string;
   polledTokenJar?: string;
   woFeasibleOverride?: Record<string, boolean>;
+  blockTimestamp?: number | string | bigint;
   failOnce?: boolean;
 };
 
@@ -304,6 +315,17 @@ function createMockAggregate(overrides: MockRpcOverrides = {}) {
           ]);
         } else {
           throw new Error(`Unexpected wooracle call ${selector}`);
+        }
+      } else if (target === OPTIMISM_MULTICALL) {
+        if (
+          selector === multicallIface.getSighash('getCurrentBlockTimestamp')
+        ) {
+          raw = multicallIface.encodeFunctionResult(
+            'getCurrentBlockTimestamp',
+            [overrides.blockTimestamp ?? fixture.blockTimestamp],
+          );
+        } else {
+          throw new Error(`Unexpected multicall call ${selector}`);
         }
       } else if (target === OPTIMISM_STATE_VIEW) {
         const [poolId] = stateViewIface.decodeFunctionData(
@@ -637,6 +659,67 @@ describe('WooFiOptimismHook (Optimism WooPPV2Aggregator)', () => {
     );
     expect(retry).not.toBeNull();
     expect(retry!.prices[0]).toBe(BigInt(usdcWeth.quotes[2].amountOut));
+  });
+
+  it('populates blockTimestamp from multicall and rejects stale live snapshots even when woFeasible is true', async () => {
+    const usdcWeth = fixture.pools.find(p => p.pair === 'USDC/WETH')!;
+    const baseToken =
+      usdcWeth.token0 === fixture.quoteToken
+        ? usdcWeth.token1
+        : usdcWeth.token0;
+    const amountIn = BigInt(usdcWeth.quotes[2].amountIn);
+    const maxFreshTimestamp =
+      BigInt(fixture.oracleTimestamp) + BigInt(fixture.staleDuration);
+
+    // At the exact boundary (blockTimestamp === oracleTimestamp + staleDuration), snapshot is fresh.
+    const freshAggregate = createMockAggregate({
+      blockTimestamp: maxFreshTimestamp,
+      woFeasibleOverride: { [baseToken]: true },
+    });
+    const freshHook = new WooFiOptimismHook(
+      createMockDexHelper(freshAggregate),
+      Network.OPTIMISM,
+      noopLogger,
+    );
+    const freshQuote = await freshHook.quoteExactInput(
+      usdcWeth.id,
+      true,
+      [amountIn],
+      fixture.block,
+    );
+    expect(freshQuote).not.toBeNull();
+    expect(freshQuote!.prices[0]).toBe(BigInt(usdcWeth.quotes[2].amountOut));
+    expect(
+      freshAggregate.mock.calls.some(([calls]: [MultiCallParams<unknown>[]]) =>
+        calls.some(
+          c =>
+            c.target.toLowerCase() === OPTIMISM_MULTICALL &&
+            c.callData ===
+              multicallIface.encodeFunctionData('getCurrentBlockTimestamp', []),
+        ),
+      ),
+    ).toBe(true);
+
+    // One second past staleDuration, live snapshot must be rejected even with woFeasible === true.
+    const staleHook = new WooFiOptimismHook(
+      createMockDexHelper(
+        createMockAggregate({
+          blockTimestamp: maxFreshTimestamp + 1n,
+          woFeasibleOverride: { [baseToken]: true },
+        }),
+      ),
+      Network.OPTIMISM,
+      noopLogger,
+    );
+    expect(await staleHook.getReserves(usdcWeth.id, fixture.block)).toBeNull();
+    expect(
+      await staleHook.quoteExactInput(
+        usdcWeth.id,
+        true,
+        [amountIn],
+        fixture.block,
+      ),
+    ).toBeNull();
   });
 
   it('integrates with UniswapV4 on Optimism for SELL quotes, native ETH/WETH matching, BUY rejection, prefunded calldata, multi-hop PathKey.hooks, and getTopPoolsForToken', async () => {
