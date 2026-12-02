@@ -2,6 +2,8 @@ import { DexConfigMap } from '../../types';
 import { Network } from '../../constants';
 import { DexParams, SubgraphPool } from './types';
 import { ArenaHook } from './hooks/arena/arena-hook';
+import { WooFiAvalancheHook } from './hooks/woofi-avalanche/woofi-avalanche-hook';
+import { AVALANCHE_STATE_VIEW } from './hooks/woofi-avalanche/config';
 
 export const UniswapV4Config: DexConfigMap<DexParams> = {
   UniswapV4: {
@@ -52,9 +54,9 @@ export const UniswapV4Config: DexConfigMap<DexParams> = {
       subgraphURL: '49JxRo9FGxWpSf5Y5GKQPj5NUpX2HhpoZHpGzNEWQZjq',
       quoter: '0xbe40675bb704506a3c2ccfb762dcfd1e979845c2',
       router: '0x94b75331ae8d42c1b61065089b7d48fe14aa73b7',
-      stateView: '0xc3c9e198c735a4b97e3e683f391ccbdd60b69286',
+      stateView: AVALANCHE_STATE_VIEW,
       stateMulticall: '0xf03feb5d6b26a68a773f1a77d7880fc5bdcc0581',
-      supportedHooks: [ArenaHook],
+      supportedHooks: [ArenaHook, WooFiAvalancheHook],
     },
     [Network.BSC]: {
       poolManager: '0x28e2ea090877bf75740558f6bfb36a5ffee9e9df',
