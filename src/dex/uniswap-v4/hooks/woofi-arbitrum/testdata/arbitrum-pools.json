@@ -1,0 +1,130 @@
+{
+  "block": 529518911,
+  "blockTimestamp": 1796232543,
+  "hook": "0x3336b2bfc1fc2edd5d0c34abeaafab379c742888",
+  "wooPP": "0x5520385bfcf07ec87c4c53a7d8d65595dff69fa4",
+  "wooracle": "0xf9b0c8ee13ae2fc0665764ecbdb417685dea8081",
+  "quoteToken": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+  "feePips": 500,
+  "protocolFeeMultiplier": 25,
+  "tokenJar": "0x95e337c5b155385945d407f5396387d0c2a3a263",
+  "isPaused": false,
+  "oracleTimestamp": "1796232512",
+  "staleDuration": "120",
+  "tokenInfos": {
+    "0xaf88d065e77c8cc2239327c5edb3a432268e5831": {
+      "reserve": "286111869522",
+      "feeRate": "0",
+      "maxGamma": "500000000000000",
+      "maxNotionalSwap": "200000000000",
+      "capBal": "600000000000"
+    },
+    "0x912ce59144191c1204e64559fe8253a0e49e6548": {
+      "reserve": "639724779186279116416309",
+      "feeRate": "0",
+      "maxGamma": "5000000000000000",
+      "maxNotionalSwap": "100000000000",
+      "capBal": "2500000000000000000000000"
+    }
+  },
+  "decimals": {
+    "0xaf88d065e77c8cc2239327c5edb3a432268e5831": {
+      "priceDec": "100000000",
+      "quoteDec": "1000000",
+      "baseDec": "1000000"
+    },
+    "0x912ce59144191c1204e64559fe8253a0e49e6548": {
+      "priceDec": "100000000",
+      "quoteDec": "1000000",
+      "baseDec": "1000000000000000000"
+    }
+  },
+  "balances": {
+    "0xaf88d065e77c8cc2239327c5edb3a432268e5831": "286111869522",
+    "0x912ce59144191c1204e64559fe8253a0e49e6548": "639724779186279116416309"
+  },
+  "tokenStates": {
+    "0x912ce59144191c1204e64559fe8253a0e49e6548": {
+      "price": "11853939",
+      "spread": "9710000000000000",
+      "coeff": "14990000000",
+      "woFeasible": true
+    }
+  },
+  "pools": [
+    {
+      "pair": "ARB/USDC",
+      "id": "0xe9cda7b55359a706fd3f531125fd9c4e7d99a50a2929bc55908d8d1815564c15",
+      "token0": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+      "token1": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+      "slot0": {
+        "sqrtPriceX96": "79228162514264337593543950336",
+        "tick": 0,
+        "protocolFee": 0,
+        "lpFee": 0
+      },
+      "quotes": [
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000000",
+          "amountOut": "117330"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000000000000",
+          "amountOut": "1173297"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000000000000000",
+          "amountOut": "11732966"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000000000",
+          "amountOut": "117329467"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000000000000000",
+          "amountOut": "1173275730"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "50000000000000000000000",
+          "amountOut": "5865957596"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000",
+          "amountOut": "8349923515023107509"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000",
+          "amountOut": "83499223774894573019"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000",
+          "amountOut": "834991100215295523286"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000000",
+          "amountOut": "8349797248787934542264"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000000",
+          "amountOut": "83486597151377276363578"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "50000000000",
+          "amountOut": "417180200501284847171898"
+        }
+      ]
+    }
+  ]
+}
