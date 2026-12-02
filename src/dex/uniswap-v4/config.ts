@@ -2,6 +2,8 @@ import { DexConfigMap } from '../../types';
 import { Network } from '../../constants';
 import { DexParams, SubgraphPool } from './types';
 import { ArenaHook } from './hooks/arena/arena-hook';
+import { WooFiOptimismHook } from './hooks/woofi-optimism/woofi-optimism-hook';
+import { OPTIMISM_STATE_VIEW } from './hooks/woofi-optimism/config';
 
 export const UniswapV4Config: DexConfigMap<DexParams> = {
   UniswapV4: {
@@ -28,8 +30,9 @@ export const UniswapV4Config: DexConfigMap<DexParams> = {
       subgraphURL: '6RBtsmGUYfeLeZsYyxyKSUiaA6WpuC69shMEQ1Cfuj9u',
       quoter: '0x1f3131a13296fb91c90870043742c3cdbff1a8d7',
       router: '0x851116d9223fabed8e56c0e6b8ad0c31d98b3507',
-      stateView: '0xc18a3169788f4f75a170290584eca6395c75ecdb',
+      stateView: OPTIMISM_STATE_VIEW,
       stateMulticall: '0x4377Ead7BFC000711821934B72597bd700DD6E71',
+      supportedHooks: [WooFiOptimismHook],
     },
     [Network.ARBITRUM]: {
       poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32',
