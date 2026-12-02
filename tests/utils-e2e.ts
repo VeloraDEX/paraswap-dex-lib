@@ -177,6 +177,8 @@ class APIParaswapSDK implements IParaSwapSDK {
 
 type TestE2EOptions = {
   assertAmounts?: boolean;
+  // Keep time-dependent vault conversion rates at the quote block timestamp.
+  pinBlockTimestamp?: boolean;
 };
 
 // Tenderly rejects a block it hasn't indexed yet ("Unknown block number");
@@ -308,6 +310,11 @@ export async function testE2E(
     // Tenderly runs the tx as the first of `block_number`, i.e. on the state
     // after the previous block, so +1 simulates on the route block's state
     blockNumber: priceRoute.blockNumber + 1,
+    ...(options?.pinBlockTimestamp
+      ? {
+          timestamp: (await _0!.getBlock(priceRoute.blockNumber)).timestamp,
+        }
+      : {}),
     stateOverride,
   };
   // simulate the transaction with overrides
