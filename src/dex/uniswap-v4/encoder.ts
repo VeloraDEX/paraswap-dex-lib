@@ -3,6 +3,7 @@ import { PoolKey, UniswapV4Data } from './types';
 import { Address } from '../../types';
 import RouterAbi from '../../abi/uniswap-v4/router.abi.json';
 import { Interface } from '@ethersproject/abi';
+import { arrayify, hexDataSlice } from '@ethersproject/bytes';
 import { isETHAddress } from '../../utils';
 import { NULL_ADDRESS } from '../../constants';
 import { SwapSide } from '@paraswap/core/build/constants';
@@ -88,6 +89,26 @@ interface ExactOutputParams {
 function encodeActions(actions: Actions[]): string {
   const types = actions.map(() => 'uint8');
   return ethers.utils.solidityPack(types, actions);
+}
+
+// Locate the SETTLE amount when it is the first action. The executor can replace
+// this word with the actual input balance without matching an unrelated ABI word.
+export function getPrefundedAmountPosition(exchangeData: string): number {
+  const readWord = (offset: number) =>
+    Number(BigInt(hexDataSlice(exchangeData, offset, offset + 32)));
+  const args = 4;
+  const commands = args + readWord(args);
+  const commandBytes = hexDataSlice(
+    exchangeData,
+    commands + 32,
+    commands + 32 + readWord(commands),
+  );
+  const swapIndex = arrayify(commandBytes).indexOf(Commands.V4_SWAP);
+  const inputOffsets = args + readWord(args + 32) + 32;
+  const v4Input = inputOffsets + readWord(inputOffsets + swapIndex * 32) + 32;
+  const actionOffsets = v4Input + readWord(v4Input + 32) + 32;
+  const settle = actionOffsets + readWord(actionOffsets) + 32;
+  return settle + 32; // address is the first word of (currency, amount, payerIsUser)
 }
 
 function encodeInputForExecute(
@@ -235,6 +256,7 @@ function encodeSettle(
   srcToken: string,
   data: UniswapV4Data,
   wethAddr: string,
+  amount: bigint | number = ActionConstants.OPEN_DELTA,
 ): string {
   const isEthSrc = isETHAddress(srcToken);
   const isWethSrc = srcToken.toLowerCase() === wethAddr;
@@ -249,14 +271,14 @@ function encodeSettle(
 
   const settle = ethers.utils.defaultAbiCoder.encode(
     ['address', 'uint256', 'bool'],
-    // srcToken, amountIn (`OPEN_DELTA` to settle all needed funds), takeFundsFromMsgSender (Executor in our case)
+    // srcToken, amountIn, takeFundsFromMsgSender (Executor in our case)
     [
       isEthSrc && isWethPool
         ? wethAddr
         : (isEthSrc && isEthPool) || (isWethSrc && isEthPool)
         ? NULL_ADDRESS
         : srcToken,
-      ActionConstants.OPEN_DELTA,
+      amount,
       false, // we rely on srcToken transfer before swap, so no need to take funds from msg.sender
     ],
   );
@@ -308,20 +330,22 @@ export function swapExactInputSingleCalldata(
   amountOutMinimum: bigint,
   recipient: Address,
   weth: Address,
+  settleBeforeSwap = false,
 ): string {
   const path = data.path[0];
   const poolKey = path.pool.key;
 
-  const actions = encodeActions([
-    Actions.SWAP_EXACT_IN_SINGLE,
-    Actions.SETTLE,
-    Actions.TAKE,
-  ]);
+  const actions = encodeActions(
+    settleBeforeSwap
+      ? [Actions.SETTLE, Actions.SWAP_EXACT_IN_SINGLE, Actions.TAKE]
+      : [Actions.SWAP_EXACT_IN_SINGLE, Actions.SETTLE, Actions.TAKE],
+  );
 
   const exactInputSingleParams: ExactInputSingleParams = {
     poolKey,
     zeroForOne: path.zeroForOne,
-    amountIn,
+    // After settling, the swap consumes the full credit held by the router.
+    amountIn: settleBeforeSwap ? BigInt(ActionConstants.OPEN_DELTA) : amountIn,
     amountOutMinimum,
     hookData: '0x', // empty bytes
   };
@@ -357,7 +381,12 @@ export function swapExactInputSingleCalldata(
     ],
   );
 
-  const settle = encodeSettle(srcToken, data, weth);
+  const settle = encodeSettle(
+    srcToken,
+    data,
+    weth,
+    settleBeforeSwap ? amountIn : undefined,
+  );
 
   const take = encodeTake(destToken, data, recipient, weth);
 
@@ -370,7 +399,7 @@ export function swapExactInputSingleCalldata(
     amountOutMinimum,
     recipient,
     actions,
-    [swap, settle, take],
+    settleBeforeSwap ? [settle, swap, take] : [swap, settle, take],
     weth,
   );
 }
@@ -384,18 +413,19 @@ export function swapExactInputCalldata(
   amountOutMinimum: bigint,
   recipient: Address,
   weth: Address,
+  settleBeforeSwap = false,
 ): string {
-  const actions = encodeActions([
-    Actions.SWAP_EXACT_IN,
-    Actions.SETTLE,
-    Actions.TAKE,
-  ]);
+  const actions = encodeActions(
+    settleBeforeSwap
+      ? [Actions.SETTLE, Actions.SWAP_EXACT_IN, Actions.TAKE]
+      : [Actions.SWAP_EXACT_IN, Actions.SETTLE, Actions.TAKE],
+  );
 
   const exactInputParams: ExactInputParams = {
     currencyIn: isETHAddress(data.path[0].tokenIn)
       ? NULL_ADDRESS
       : data.path[0].tokenIn,
-    amountIn,
+    amountIn: settleBeforeSwap ? BigInt(ActionConstants.OPEN_DELTA) : amountIn,
     amountOutMinimum,
     path: data.path.map(path => ({
       intermediateCurrency: isETHAddress(path.tokenOut)
@@ -446,7 +476,12 @@ export function swapExactInputCalldata(
     ],
   );
 
-  const settle = encodeSettle(srcToken, data, weth);
+  const settle = encodeSettle(
+    srcToken,
+    data,
+    weth,
+    settleBeforeSwap ? amountIn : undefined,
+  );
   const take = encodeTake(destToken, data, recipient, weth);
 
   return encodeInputForExecute(
@@ -458,7 +493,7 @@ export function swapExactInputCalldata(
     amountOutMinimum,
     recipient,
     actions,
-    [swap, settle, take],
+    settleBeforeSwap ? [settle, swap, take] : [swap, settle, take],
     weth,
   );
 }

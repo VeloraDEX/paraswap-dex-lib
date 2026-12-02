@@ -2,6 +2,8 @@ import { DexConfigMap } from '../../types';
 import { Network } from '../../constants';
 import { DexParams, SubgraphPool } from './types';
 import { ArenaHook } from './hooks/arena/arena-hook';
+import { WooFiArbitrumHook } from './hooks/woofi-arbitrum/woofi-arbitrum-hook';
+import { ARBITRUM_STATE_VIEW } from './hooks/woofi-arbitrum/config';
 
 export const UniswapV4Config: DexConfigMap<DexParams> = {
   UniswapV4: {
@@ -36,8 +38,9 @@ export const UniswapV4Config: DexConfigMap<DexParams> = {
       subgraphURL: 'G5TsTKNi8yhPSV7kycaE23oWbqv9zzNqR49FoEQjzq1r',
       quoter: '0x3972c00f7ed4885e145823eb7c655375d275a1c5',
       router: '0xa51afafe0263b40edaef0df8781ea9aa03e381a3',
-      stateView: '0x76fd297e2d437cd7f76d50f01afe6160f86e9990',
+      stateView: ARBITRUM_STATE_VIEW,
       stateMulticall: '0x482cA248d91E08668efF568Ebb9805694D4DC396',
+      supportedHooks: [WooFiArbitrumHook],
     },
     [Network.POLYGON]: {
       poolManager: '0x67366782805870060151383f4bbff9dab53e5cd6',
