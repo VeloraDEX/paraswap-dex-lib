@@ -15,7 +15,12 @@ import { getDexKeysWithNetwork, isETHAddress } from '../../utils';
 import { IDex } from '../idex';
 import { SimpleExchange } from '../simple-exchange';
 import { UniswapV4Config, UniswapV4PoolsList } from './config';
-import { Pool, PoolPairsInfo, UniswapV4Data } from './types';
+import {
+  Pool,
+  PoolPairsInfo,
+  SubgraphConnectorPool,
+  UniswapV4Data,
+} from './types';
 import { BytesLike } from 'ethers';
 import * as CALLDATA_GAS_COST from '../../calldata-gas-cost';
 import QuoterAbi from '../../abi/uniswap-v4/quoter.abi.json';
@@ -28,6 +33,7 @@ import {
   swapExactInputSingleCalldata,
   swapExactOutputCalldata,
   swapExactOutputSingleCalldata,
+  getPrefundedAmountPosition,
 } from './encoder';
 import { UniswapV4PoolManager } from './uniswap-v4-pool-manager';
 import { DeepReadonly } from 'ts-essentials';
@@ -39,7 +45,7 @@ import _ from 'lodash';
 import { UNISWAPV4_EFFICIENCY_FACTOR } from './constants';
 import { PoolsRegistryHashKey } from '../uniswap-v3/uniswap-v3';
 import { calculateTotalPoolLiquidity } from './liquidity';
-import { IBaseHook } from './hooks/types';
+import { IBaseHook, isExternalLiquidityHook } from './hooks/types';
 
 export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
   readonly hasConstantPriceLargeAmounts = false;
@@ -133,15 +139,36 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
       blockNumber,
     );
 
-    const eventPools = (
-      await Promise.all(
-        pools.map(async pool =>
-          this.poolManager.getEventPool(pool.id, blockNumber),
-        ),
-      )
-    ).filter(pool => pool !== null);
+    const poolIds = await Promise.all(
+      pools.map(async pool => {
+        const hook = this.poolManager.getExternalLiquidityHook(pool.key.hooks);
+        if (hook) {
+          if (side === SwapSide.BUY) return null;
+          const reserves = await hook.getReserves(pool.id, blockNumber);
+          return reserves &&
+            reserves[this.isZeroForOne(from.address, pool) ? 1 : 0] > 0n
+            ? pool.id
+            : null;
+        }
+        return (
+          (await this.poolManager.getEventPool(pool.id, blockNumber))?.poolId ??
+          null
+        );
+      }),
+    );
 
-    return eventPools.map(eventPool => eventPool!.poolId);
+    return poolIds.filter(id => id !== null);
+  }
+
+  private isZeroForOne(fromAddress: Address, pool: Pool): boolean {
+    const from = fromAddress.toLowerCase();
+    const currency0 = pool.key.currency0;
+    return (
+      from === currency0 ||
+      (isETHAddress(from) &&
+        (currency0 === NULL_ADDRESS || currency0 === this.wethAddress)) ||
+      (from === this.wethAddress && currency0 === NULL_ADDRESS)
+    );
   }
 
   protected _getOutputs(
@@ -201,58 +228,52 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
     const pricesPromises = availablePools.map(async poolId => {
       const pool = pools.find(p => p.id === poolId)!;
 
-      const fromAddress = from.address.toLowerCase();
-      const poolCurrency0 = pool.key.currency0;
+      const zeroForOne = this.isZeroForOne(from.address, pool);
+      const hook = this.poolManager.getExternalLiquidityHook(pool.key.hooks);
+      let prices: bigint[];
+      let gasCost = 100_000;
 
-      const isFromEth = isETHAddress(fromAddress);
-      const isFromWeth = fromAddress === this.wethAddress;
-
-      const currency0IsEth = poolCurrency0 === NULL_ADDRESS;
-      const currency0IsWeth = poolCurrency0 === this.wethAddress;
-
-      const zeroForOne =
-        fromAddress === poolCurrency0 ||
-        (isFromEth && currency0IsEth) || // ETH is src and native ETH pool
-        (isFromEth && currency0IsWeth) || // ETH is src and WETH pool
-        (isFromWeth && currency0IsEth); // WETH is src and native ETH pool
-      // WETH is src and WETH pool is handled in fromAddress === poolCurrency0 case
-
-      const eventPool = await this.poolManager.getEventPool(
-        poolId,
-        blockNumber,
-      );
-
-      const poolState = (await eventPool?.getState(blockNumber)) || null;
-
-      let prices: bigint[] | null;
-      if (poolState !== null && poolState.isValid) {
-        prices = this._getOutputs(
-          pool,
-          poolState,
-          amounts,
-          zeroForOne,
-          side,
-          eventPool?.hook,
-        );
-      } else {
-        this.logger.warn(
-          `${this.dexKey}-${this.network}: pool ${poolId} state was not found...falling back to rpc`,
-        );
-        prices = await this.queryPriceFromRpc(
+      if (hook) {
+        if (side === SwapSide.BUY) return null;
+        const quote = await hook.quoteExactInput(
+          poolId,
           zeroForOne,
           amounts,
-          pool,
-          side,
           blockNumber,
         );
-      }
-
-      if (prices === null) {
-        return null;
-      }
-
-      if (prices?.every(price => price === 0n || price === 1n)) {
-        return null;
+        if (!quote) return null;
+        ({ prices, gasCost } = quote);
+      } else {
+        const eventPool = await this.poolManager.getEventPool(
+          poolId,
+          blockNumber,
+        );
+        const poolState = await eventPool?.getState(blockNumber);
+        let outputs: bigint[] | null;
+        if (poolState?.isValid) {
+          outputs = this._getOutputs(
+            pool,
+            poolState,
+            amounts,
+            zeroForOne,
+            side,
+            eventPool?.hook,
+          );
+        } else {
+          this.logger.warn(
+            `${this.dexKey}-${this.network}: pool ${poolId} state was not found...falling back to rpc`,
+          );
+          outputs = await this.queryPriceFromRpc(
+            zeroForOne,
+            amounts,
+            pool,
+            side,
+            blockNumber,
+          );
+        }
+        if (!outputs || outputs.every(price => price === 0n || price === 1n))
+          return null;
+        prices = outputs;
       }
 
       return {
@@ -273,7 +294,7 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
         },
         poolAddresses: [this.poolManagerAddress],
         exchange: this.dexKey,
-        gasCost: 100_000,
+        gasCost,
         poolIdentifiers: [poolId],
       };
     });
@@ -354,13 +375,23 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
     let tokenAddress = _tokenAddress.toLowerCase();
     if (isETHAddress(tokenAddress)) tokenAddress = NULL_ADDRESS;
 
-    const poolIds = UniswapV4PoolsList[this.network]?.map(p => p.id);
+    const matchesQueriedToken = (address: Address): boolean =>
+      address === tokenAddress ||
+      (tokenAddress === NULL_ADDRESS && address === this.wethAddress) ||
+      (tokenAddress === this.wethAddress && address === NULL_ADDRESS);
 
+    const externalPools = this.poolManager.externalLiquidityPools.filter(
+      pool =>
+        matchesQueriedToken(pool.token0.address) ||
+        matchesQueriedToken(pool.token1.address),
+    );
+    const poolIds = UniswapV4PoolsList[this.network]?.map(p => p.id);
     const hooksToQuery = this.supportedHooks
+      .filter(hook => !isExternalLiquidityHook(hook))
       .map(hook => hook.address.toLowerCase())
       .concat(NULL_ADDRESS);
 
-    const { pools0, pools1 } = await queryAvailablePoolsForToken(
+    const nativePools = await queryAvailablePoolsForToken(
       this.dexHelper,
       this.logger,
       this.dexKey,
@@ -369,81 +400,92 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
       limit,
       poolIds,
       hooksToQuery,
-    );
-
-    if (!(pools0 || pools1)) {
-      this.logger.error(
-        `Error_${this.dexKey}_Subgraph: couldn't fetch the pools from the subgraph`,
+    ).catch(error => {
+      if (!externalPools.length) throw error;
+      this.logger.warn(
+        `Failed to fetch ${this.dexKey} pools for ${tokenAddress}`,
+        error,
       );
-      return [];
-    }
+      return null;
+    });
 
-    if (pools0.length === 0 && pools1.length === 0) {
-      return [];
-    }
-
+    const pools = [
+      ...(nativePools?.pools0 ?? []),
+      ...(nativePools?.pools1 ?? []),
+    ];
+    if (!pools.length && !externalPools.length) return [];
     const blockNumber = await this.dexHelper.provider.getBlockNumber();
+    const [nativeStates, backingReserves] = await Promise.all([
+      this.poolManager.generateMultiplePoolStates(pools, blockNumber),
+      Promise.all(
+        externalPools.map(pool =>
+          this.poolManager
+            .getExternalLiquidityHook(pool.hooks)!
+            .getReserves(pool.id, blockNumber),
+        ),
+      ),
+    ]);
 
-    const pools = pools0.concat(pools1);
-    const poolStates = await this.poolManager.generateMultiplePoolStates(
-      pools,
-      blockNumber,
-    );
-
-    const validPoolStates = poolStates.filter(t => t !== null);
-
-    const tokenAmounts: [token: Address, amount: bigint][] = [];
-
-    for (const poolState of validPoolStates) {
-      const { totalAmount0, totalAmount1 } =
-        calculateTotalPoolLiquidity(poolState);
-
-      tokenAmounts.push([poolState!.token0, totalAmount0]);
-      tokenAmounts.push([poolState!.token1, totalAmount1]);
-    }
+    const liquidity: {
+      pool: SubgraphConnectorPool;
+      amounts: readonly [bigint, bigint];
+    }[] = [];
+    nativeStates.forEach((state, i) => {
+      if (!state) return;
+      const { totalAmount0, totalAmount1 } = calculateTotalPoolLiquidity(state);
+      liquidity.push({ pool: pools[i], amounts: [totalAmount0, totalAmount1] });
+    });
+    backingReserves.forEach((amounts, i) => {
+      if (amounts) liquidity.push({ pool: externalPools[i], amounts });
+    });
+    if (!liquidity.length) return [];
 
     const usdTokenAmounts = await this.dexHelper.getUsdTokenAmounts(
-      tokenAmounts.map(t => [
-        t[0] === NULL_ADDRESS ? ETHER_ADDRESS : t[0],
-        t[1],
+      liquidity.flatMap(({ pool, amounts }) => [
+        [
+          pool.token0.address === NULL_ADDRESS
+            ? ETHER_ADDRESS
+            : pool.token0.address,
+          amounts[0],
+        ],
+        [
+          pool.token1.address === NULL_ADDRESS
+            ? ETHER_ADDRESS
+            : pool.token1.address,
+          amounts[1],
+        ],
       ]),
     );
 
-    const allTokens = pools.map(pool => [pool.token0, pool.token1]).flat();
+    return liquidity
+      .map(({ pool }, i) => {
+        const isToken0 =
+          pool.token0.address === tokenAddress ||
+          (pool.token1.address !== tokenAddress &&
+            matchesQueriedToken(pool.token0.address));
+        const connector = isToken0 ? pool.token1 : pool.token0;
+        const token0UsdAmount = usdTokenAmounts[i * 2];
+        const token1UsdAmount = usdTokenAmounts[i * 2 + 1];
 
-    const liquidityPools: PoolLiquidity[] = [];
-
-    for (let i = 0; i < validPoolStates.length; i++) {
-      const poolState = validPoolStates[i];
-      const isToken0 = poolState.token0 === tokenAddress;
-      const connector = isToken0 ? poolState.token1 : poolState.token0;
-
-      const connectorToken = allTokens.find(t => t.address === connector)!;
-
-      const token0UsdAmount = usdTokenAmounts[i * 2];
-      const token1UsdAmount = usdTokenAmounts[i * 2 + 1];
-
-      liquidityPools.push({
-        exchange: this.dexKey,
-        address: poolState.id, // should be safe to put pool id here
-        connectorTokens: [
-          {
-            address: connectorToken.address,
-            decimals: Number(connectorToken.decimals),
-            liquidityUSD: isToken0
-              ? ((token1UsdAmount * UNISWAPV4_EFFICIENCY_FACTOR) as number)
-              : ((token0UsdAmount * UNISWAPV4_EFFICIENCY_FACTOR) as number),
-          },
-        ],
-        liquidityUSD:
-          (isToken0 ? token0UsdAmount : token1UsdAmount) *
-          UNISWAPV4_EFFICIENCY_FACTOR,
-      });
-    }
-
-    liquidityPools.sort((a, b) => b.liquidityUSD - a.liquidityUSD);
-
-    return liquidityPools.slice(0, limit);
+        return {
+          exchange: this.dexKey,
+          address: pool.id,
+          connectorTokens: [
+            {
+              address: connector.address,
+              decimals: Number(connector.decimals),
+              liquidityUSD:
+                (isToken0 ? token1UsdAmount : token0UsdAmount) *
+                UNISWAPV4_EFFICIENCY_FACTOR,
+            },
+          ],
+          liquidityUSD:
+            (isToken0 ? token0UsdAmount : token1UsdAmount) *
+            UNISWAPV4_EFFICIENCY_FACTOR,
+        };
+      })
+      .sort((a, b) => b.liquidityUSD - a.liquidityUSD)
+      .slice(0, limit);
   }
 
   async queryPriceFromRpc(
@@ -501,6 +543,7 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
       amount2: bigint,
       recipient: Address,
       weth: Address,
+      settleBeforeSwap?: boolean,
     ) => string;
 
     if (data.path.length === 1 && side === SwapSide.SELL) {
@@ -521,6 +564,12 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
       );
     }
 
+    // Backed hooks take payment from PoolManager during beforeSwap.
+    const settleBeforeSwap =
+      side === SwapSide.SELL &&
+      data.path.some(({ pool }) =>
+        this.poolManager.getExternalLiquidityHook(pool.key.hooks),
+      );
     const exchangeData = encodingMethod(
       srcToken,
       destToken,
@@ -529,9 +578,13 @@ export class UniswapV4 extends SimpleExchange implements IDex<UniswapV4Data> {
       side === SwapSide.SELL ? 0n : BigInt(destAmount),
       recipient,
       this.wethAddress,
+      settleBeforeSwap,
     );
 
     return {
+      ...(settleBeforeSwap
+        ? { insertFromAmountPos: getPrefundedAmountPosition(exchangeData) }
+        : {}),
       needWrapNative: this.needWrapNative,
       sendEthButSupportsInsertFromAmount: true,
       dexFuncHasRecipient: true,
