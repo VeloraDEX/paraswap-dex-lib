@@ -30,6 +30,7 @@ import { WooFiAvalancheHook } from './woofi-avalanche-hook';
 import fixture from './testdata/avalanche-pools.json';
 
 const WAVAX_AVALANCHE = '0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7';
+const AVALANCHE_MULTICALL = '0xd7fc8ad069f95b6e2835f4deff03ef84241cf0e1';
 const TEST_TOKEN_JAR = '0x2222222222222222222222222222222222222222';
 
 const noopLogger = {
@@ -48,7 +49,13 @@ function createMockDexHelper(
       data: {
         network: Network.AVALANCHE,
         wrappedNativeTokenAddress: WAVAX_AVALANCHE,
+        multicallV2Address: AVALANCHE_MULTICALL,
         isHTTPS: false,
+      },
+    },
+    multiContract: {
+      options: {
+        address: AVALANCHE_MULTICALL,
       },
     },
     cache: {
@@ -100,6 +107,9 @@ const wooExtraIface = new Interface([
 ]);
 const oracleExtraIface = new Interface([
   'function staleDuration() view returns (uint256)',
+]);
+const multicallIface = new Interface([
+  'function getCurrentBlockTimestamp() view returns (uint256)',
 ]);
 const stateViewIface = new Interface([
   'function getSlot0(bytes32) view returns (uint160 sqrtPriceX96, int24 tick, uint24 protocolFee, uint24 lpFee)',
@@ -175,6 +185,7 @@ type MockRpcOverrides = {
   tokenJar?: string;
   polledTokenJar?: string;
   woFeasibleOverride?: Record<string, boolean>;
+  blockTimestamp?: number | string | bigint;
   failOnce?: boolean;
 };
 
@@ -301,6 +312,17 @@ function createMockAggregate(overrides: MockRpcOverrides = {}) {
           ]);
         } else {
           throw new Error(`Unexpected wooracle call ${selector}`);
+        }
+      } else if (target === AVALANCHE_MULTICALL) {
+        if (
+          selector === multicallIface.getSighash('getCurrentBlockTimestamp')
+        ) {
+          raw = multicallIface.encodeFunctionResult(
+            'getCurrentBlockTimestamp',
+            [overrides.blockTimestamp ?? fixture.blockTimestamp],
+          );
+        } else {
+          throw new Error(`Unexpected multicall call ${selector}`);
         }
       } else if (target === AVALANCHE_STATE_VIEW) {
         const [poolId] = stateViewIface.decodeFunctionData(
@@ -611,6 +633,67 @@ describe('WooFiAvalancheHook (Avalanche WooPPV2Aggregator)', () => {
     );
     expect(retry).not.toBeNull();
     expect(retry!.prices[0]).toBe(BigInt(wethUsdc.quotes[2].amountOut));
+  });
+
+  it('populates blockTimestamp from multicall and rejects stale live snapshots even when woFeasible is true', async () => {
+    const wethUsdc = fixture.pools[0];
+    const baseToken =
+      wethUsdc.token0 === fixture.quoteToken
+        ? wethUsdc.token1
+        : wethUsdc.token0;
+    const amountIn = BigInt(wethUsdc.quotes[2].amountIn);
+    const maxFreshTimestamp =
+      BigInt(fixture.oracleTimestamp) + BigInt(fixture.staleDuration);
+
+    // At the exact boundary (blockTimestamp === oracleTimestamp + staleDuration), snapshot is fresh.
+    const freshAggregate = createMockAggregate({
+      blockTimestamp: maxFreshTimestamp,
+      woFeasibleOverride: { [baseToken]: true },
+    });
+    const freshHook = new WooFiAvalancheHook(
+      createMockDexHelper(freshAggregate),
+      Network.AVALANCHE,
+      noopLogger,
+    );
+    const freshQuote = await freshHook.quoteExactInput(
+      wethUsdc.id,
+      true,
+      [amountIn],
+      fixture.block,
+    );
+    expect(freshQuote).not.toBeNull();
+    expect(freshQuote!.prices[0]).toBe(BigInt(wethUsdc.quotes[2].amountOut));
+    expect(
+      freshAggregate.mock.calls.some(([calls]: [MultiCallParams<unknown>[]]) =>
+        calls.some(
+          c =>
+            c.target.toLowerCase() === AVALANCHE_MULTICALL &&
+            c.callData ===
+              multicallIface.encodeFunctionData('getCurrentBlockTimestamp', []),
+        ),
+      ),
+    ).toBe(true);
+
+    // One second past staleDuration, live snapshot must be rejected even with woFeasible === true.
+    const staleHook = new WooFiAvalancheHook(
+      createMockDexHelper(
+        createMockAggregate({
+          blockTimestamp: maxFreshTimestamp + 1n,
+          woFeasibleOverride: { [baseToken]: true },
+        }),
+      ),
+      Network.AVALANCHE,
+      noopLogger,
+    );
+    expect(await staleHook.getReserves(wethUsdc.id, fixture.block)).toBeNull();
+    expect(
+      await staleHook.quoteExactInput(
+        wethUsdc.id,
+        true,
+        [amountIn],
+        fixture.block,
+      ),
+    ).toBeNull();
   });
 
   it('integrates with UniswapV4 on Avalanche for SELL quotes, BUY rejection, prefunded calldata, and native AVAX/WAVAX pools', async () => {

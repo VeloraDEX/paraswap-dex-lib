@@ -13,14 +13,11 @@ export type WooFiAvalancheState = {
   feePips: bigint;
   protocolFees: Record<string, readonly [bigint, bigint]>;
   initializedPools: ReadonlySet<string>;
-  staleDuration?: bigint;
-  blockTimestamp?: bigint;
+  staleDuration: bigint;
+  blockTimestamp: bigint;
 };
 
 function isOracleStale(state: WooFiAvalancheState): boolean {
-  if (state.staleDuration === undefined || state.blockTimestamp === undefined) {
-    return false;
-  }
   return (
     state.blockTimestamp > state.wooState.oracleTimestamp + state.staleDuration
   );
