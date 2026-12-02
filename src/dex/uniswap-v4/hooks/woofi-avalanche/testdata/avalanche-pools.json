@@ -1,0 +1,350 @@
+{
+  "block": 102007825,
+  "blockTimestamp": 1796230926,
+  "hook": "0x2725ffb0695a5aebaf7330e8bc9442f8eed52888",
+  "wooPP": "0x5520385bfcf07ec87c4c53a7d8d65595dff69fa4",
+  "wooracle": "0xf9b0c8ee13ae2fc0665764ecbdb417685dea8081",
+  "quoteToken": "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+  "feePips": 500,
+  "protocolFeeMultiplier": 25,
+  "tokenJar": "0x0000000000000000000000000000000000000000",
+  "isPaused": false,
+  "oracleTimestamp": "1796230910",
+  "staleDuration": "120",
+  "tokenInfos": {
+    "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e": {
+      "reserve": "91645162200",
+      "feeRate": "0",
+      "maxGamma": "500000000000000",
+      "maxNotionalSwap": "200000000000",
+      "capBal": "500000000000"
+    },
+    "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab": {
+      "reserve": "52651669691172229817",
+      "feeRate": "0",
+      "maxGamma": "3000000000000000",
+      "maxNotionalSwap": "200000000000",
+      "capBal": "200000000000000000000"
+    },
+    "0x152b9d0fdc40c096757f570a51e494bd4b943e50": {
+      "reserve": "208898895",
+      "feeRate": "0",
+      "maxGamma": "3000000000000000",
+      "maxNotionalSwap": "200000000000",
+      "capBal": "600000000"
+    },
+    "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7": {
+      "reserve": "11703229819196914283276",
+      "feeRate": "0",
+      "maxGamma": "5000000000000000",
+      "maxNotionalSwap": "200000000000",
+      "capBal": "60000000000000000000000"
+    }
+  },
+  "decimals": {
+    "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e": {
+      "priceDec": "100000000",
+      "quoteDec": "1000000",
+      "baseDec": "1000000"
+    },
+    "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab": {
+      "priceDec": "100000000",
+      "quoteDec": "1000000",
+      "baseDec": "1000000000000000000"
+    },
+    "0x152b9d0fdc40c096757f570a51e494bd4b943e50": {
+      "priceDec": "100000000",
+      "quoteDec": "1000000",
+      "baseDec": "100000000"
+    },
+    "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7": {
+      "priceDec": "100000000",
+      "quoteDec": "1000000",
+      "baseDec": "1000000000000000000"
+    }
+  },
+  "balances": {
+    "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e": "91645162200",
+    "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab": "52651670520140096040",
+    "0x152b9d0fdc40c096757f570a51e494bd4b943e50": "208898895",
+    "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7": "11703229834936092878096"
+  },
+  "tokenStates": {
+    "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab": {
+      "price": "166783321271",
+      "spread": "603371412910401",
+      "coeff": "4000000000",
+      "woFeasible": true
+    },
+    "0x152b9d0fdc40c096757f570a51e494bd4b943e50": {
+      "price": "5960348522718",
+      "spread": "500000000000001",
+      "coeff": "6000000000",
+      "woFeasible": true
+    },
+    "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7": {
+      "price": "648450235",
+      "spread": "746201426958816",
+      "coeff": "3268461981",
+      "woFeasible": true
+    }
+  },
+  "pools": [
+    {
+      "pair": "WETH.e/USDC",
+      "id": "0x86ce35b6a99a4749911830419b576ce8730fff755ec8c3658f67a02cb4dedd99",
+      "token0": "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+      "token1": "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+      "slot0": {
+        "sqrtPriceX96": "79228162514264337593543950336",
+        "tick": 0,
+        "protocolFee": 0,
+        "lpFee": 0
+      },
+      "quotes": [
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000",
+          "amountOut": "1665993"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000000000",
+          "amountOut": "16659933"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000000000000",
+          "amountOut": "166599236"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000000",
+          "amountOut": "1665982356"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "5000000000000000000",
+          "amountOut": "8329689354"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000",
+          "amountOut": "598918955841949"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000",
+          "amountOut": "5989189342678490"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000",
+          "amountOut": "59891871852685217"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000000",
+          "amountOut": "598916561116883009"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000000",
+          "amountOut": "5988949870171913889"
+        }
+      ]
+    },
+    {
+      "pair": "BTC.b/USDC",
+      "id": "0x04f0d5f0fe85b1fd64de798996afce9d14fd575f8254dc6c268ff279125e1ae6",
+      "token0": "0x152b9d0fdc40c096757f570a51e494bd4b943e50",
+      "token1": "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+      "slot0": {
+        "sqrtPriceX96": "79228162514264337593543950336",
+        "tick": 0,
+        "protocolFee": 0,
+        "lpFee": 0
+      },
+      "quotes": [
+        {
+          "zeroForOne": true,
+          "amountIn": "100000",
+          "amountOut": "59543876"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000",
+          "amountOut": "595436836"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "5000000",
+          "amountOut": "2977141570"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000",
+          "amountOut": "5954176616"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "25000000",
+          "amountOut": "14884642611"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000",
+          "amountOut": "1676"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000",
+          "amountOut": "16761"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000",
+          "amountOut": "167608"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000000",
+          "amountOut": "1676067"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000000",
+          "amountOut": "16759762"
+        }
+      ]
+    },
+    {
+      "pair": "WETH.e/WAVAX",
+      "id": "0x90738c933d69ca4c1503a169dfac854aec3d08e22700fe692d88300115dfce16",
+      "token0": "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+      "token1": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+      "slot0": {
+        "sqrtPriceX96": "79228162514264337593543950336",
+        "tick": 0,
+        "protocolFee": 0,
+        "lpFee": 0
+      },
+      "quotes": [
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000",
+          "amountOut": "256882420544987724"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000000000",
+          "amountOut": "2568825312053886417"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000000000000",
+          "amountOut": "25688225571894084067"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000000",
+          "amountOut": "256879452490245697298"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "5000000000000000000",
+          "amountOut": "1284334970363274228734"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000000000000",
+          "amountOut": "388313509672809"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000000000000000",
+          "amountOut": "3883136204193263"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000000000000000",
+          "amountOut": "38831350580833080"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000000000000000",
+          "amountOut": "388311858291536435"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "500000000000000000000",
+          "amountOut": "1941522682721554974"
+        }
+      ]
+    },
+    {
+      "pair": "WAVAX/USDC",
+      "id": "0x93eb82885b6a44bbabfddc39006cababe6e45df54a7720bbeccddefb19967c27",
+      "token0": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+      "token1": "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+      "slot0": {
+        "sqrtPriceX96": "79228162514264337593543950336",
+        "tick": 0,
+        "protocolFee": 0,
+        "lpFee": 0
+      },
+      "quotes": [
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000000000000",
+          "amountOut": "647643"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "1000000000000000000",
+          "amountOut": "6476424"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "10000000000000000000",
+          "amountOut": "64764224"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "100000000000000000000",
+          "amountOut": "647641004"
+        },
+        {
+          "zeroForOne": true,
+          "amountIn": "500000000000000000000",
+          "amountOut": "3238177545"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000",
+          "amountOut": "154021714311959023"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000",
+          "amountOut": "1540217097778485905"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "100000000",
+          "amountOut": "15402166443674427267"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "1000000000",
+          "amountOut": "154021211025701093918"
+        },
+        {
+          "zeroForOne": false,
+          "amountIn": "10000000000",
+          "amountOut": "1540166769152693064269"
+        }
+      ]
+    }
+  ]
+}
