@@ -46,6 +46,9 @@ const wooExtraInterface = new Interface([
 const oracleExtraInterface = new Interface([
   'function staleDuration() view returns (uint256)',
 ]);
+const multicallInterface = new Interface([
+  'function getCurrentBlockTimestamp() view returns (uint256)',
+]);
 const stateViewInterface = new Interface([
   'function getSlot0(bytes32) view returns (uint160 sqrtPriceX96, int24 tick, uint24 protocolFee, uint24 lpFee)',
 ]);
@@ -242,6 +245,12 @@ export class WooFiPolygonHook implements IExternalLiquidityHook {
     blockNumber: number,
   ): Promise<WooFiPolygonState | null> {
     const multi = this.dexHelper.multiWrapper;
+    const multicallAddress =
+      this.dexHelper.multiContract?.options?.address ??
+      this.dexHelper.config.data.multicallV2Address;
+    if (!multicallAddress || multicallAddress.toLowerCase() === NULL_ADDRESS) {
+      return null;
+    }
     const params = await this.getImmutableParams(blockNumber);
     if (params.feePips >= PIPS) return null;
 
@@ -320,6 +329,14 @@ export class WooFiPolygonHook implements IExternalLiquidityHook {
         callData: oracleExtraInterface.encodeFunctionData('staleDuration', []),
         decodeFunction: uint256ToBigInt,
       },
+      {
+        target: multicallAddress,
+        callData: multicallInterface.encodeFunctionData(
+          'getCurrentBlockTimestamp',
+          [],
+        ),
+        decodeFunction: uint256ToBigInt,
+      },
       ...baseTokens.map(token => ({
         target: wooracle,
         callData: ifaces.oracleV2.encodeFunctionData('state', [token]),
@@ -333,16 +350,17 @@ export class WooFiPolygonHook implements IExternalLiquidityHook {
     const round2 = await multi.aggregate(round2Calls, blockNumber);
     const oracleTimestamp = round2[0] as bigint;
     const staleDuration = round2[1] as bigint;
+    const blockTimestamp = round2[2] as bigint;
 
     const tokenStates: Record<Address, TokenState> = {};
     for (let i = 0; i < baseTokens.length; i++) {
-      tokenStates[baseTokens[i]] = round2[2 + i] as TokenState;
+      tokenStates[baseTokens[i]] = round2[3 + i] as TokenState;
     }
 
     const protocolFees: Record<string, readonly [bigint, bigint]> = {};
     if (hasNonZeroProtocolFee) {
       let jar = (
-        (round2[2 + baseTokens.length] as Result)[0] as string
+        (round2[3 + baseTokens.length] as Result)[0] as string
       ).toLowerCase();
       if (jar === NULL_ADDRESS) {
         // eth_call discards the write performed by pollTokenJar.
@@ -379,6 +397,7 @@ export class WooFiPolygonHook implements IExternalLiquidityHook {
       protocolFees,
       initializedPools,
       staleDuration,
+      blockTimestamp,
     };
   }
 }

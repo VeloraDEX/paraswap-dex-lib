@@ -30,6 +30,7 @@ import { WooFiPolygonHook } from './woofi-polygon-hook';
 import fixture from './testdata/polygon-pools.json';
 
 const WPOL_POLYGON = '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270';
+const POLYGON_MULTICALL = '0x275617327c958bd06b5d6b871e7f491d76113dd8';
 
 const noopLogger = {
   debug: () => {},
@@ -47,7 +48,13 @@ function createMockDexHelper(
       data: {
         network: Network.POLYGON,
         wrappedNativeTokenAddress: WPOL_POLYGON,
+        multicallV2Address: POLYGON_MULTICALL,
         isHTTPS: false,
+      },
+    },
+    multiContract: {
+      options: {
+        address: POLYGON_MULTICALL,
       },
     },
     cache: {
@@ -98,6 +105,9 @@ const wooExtraIface = new Interface([
 ]);
 const oracleExtraIface = new Interface([
   'function staleDuration() view returns (uint256)',
+]);
+const multicallIface = new Interface([
+  'function getCurrentBlockTimestamp() view returns (uint256)',
 ]);
 const stateViewIface = new Interface([
   'function getSlot0(bytes32) view returns (uint160 sqrtPriceX96, int24 tick, uint24 protocolFee, uint24 lpFee)',
@@ -172,6 +182,7 @@ type MockRpcOverrides = {
   tokenJar?: string;
   polledTokenJar?: string;
   woFeasibleOverride?: Record<string, boolean>;
+  blockTimestamp?: number | string | bigint;
   failOnce?: boolean;
 };
 
@@ -295,6 +306,17 @@ function createMockAggregate(overrides: MockRpcOverrides = {}) {
           ]);
         } else {
           throw new Error(`Unexpected wooracle call ${selector}`);
+        }
+      } else if (target === POLYGON_MULTICALL) {
+        if (
+          selector === multicallIface.getSighash('getCurrentBlockTimestamp')
+        ) {
+          raw = multicallIface.encodeFunctionResult(
+            'getCurrentBlockTimestamp',
+            [overrides.blockTimestamp ?? fixture.blockTimestamp],
+          );
+        } else {
+          throw new Error(`Unexpected multicall call ${selector}`);
         }
       } else if (target === POLYGON_STATE_VIEW) {
         const [poolId] = stateViewIface.decodeFunctionData(
@@ -562,6 +584,63 @@ describe('WooFiPolygonHook (Polygon WooPPV2Aggregator)', () => {
     );
     expect(retry).not.toBeNull();
     expect(retry!.prices[0]).toBe(BigInt(usdcWeth.quotes[2].amountOut));
+  });
+
+  it('populates blockTimestamp from multicall and rejects stale live snapshots even when woFeasible is true', async () => {
+    const usdcWeth = fixture.pools[1];
+    const amountIn = BigInt(usdcWeth.quotes[2].amountIn);
+    const maxFreshTimestamp =
+      BigInt(fixture.oracleTimestamp) + BigInt(fixture.staleDuration);
+
+    // At the exact boundary (blockTimestamp === oracleTimestamp + staleDuration), snapshot is fresh.
+    const freshAggregate = createMockAggregate({
+      blockTimestamp: maxFreshTimestamp,
+      woFeasibleOverride: { [usdcWeth.token1]: true },
+    });
+    const freshHook = new WooFiPolygonHook(
+      createMockDexHelper(freshAggregate),
+      Network.POLYGON,
+      noopLogger,
+    );
+    const freshQuote = await freshHook.quoteExactInput(
+      usdcWeth.id,
+      true,
+      [amountIn],
+      fixture.block,
+    );
+    expect(freshQuote).not.toBeNull();
+    expect(freshQuote!.prices[0]).toBe(BigInt(usdcWeth.quotes[2].amountOut));
+    expect(
+      freshAggregate.mock.calls.some(([calls]: [MultiCallParams<unknown>[]]) =>
+        calls.some(
+          c =>
+            c.target.toLowerCase() === POLYGON_MULTICALL &&
+            c.callData ===
+              multicallIface.encodeFunctionData('getCurrentBlockTimestamp', []),
+        ),
+      ),
+    ).toBe(true);
+
+    // One second past staleDuration, live snapshot must be rejected even with woFeasible === true.
+    const staleHook = new WooFiPolygonHook(
+      createMockDexHelper(
+        createMockAggregate({
+          blockTimestamp: maxFreshTimestamp + 1n,
+          woFeasibleOverride: { [usdcWeth.token1]: true },
+        }),
+      ),
+      Network.POLYGON,
+      noopLogger,
+    );
+    expect(await staleHook.getReserves(usdcWeth.id, fixture.block)).toBeNull();
+    expect(
+      await staleHook.quoteExactInput(
+        usdcWeth.id,
+        true,
+        [amountIn],
+        fixture.block,
+      ),
+    ).toBeNull();
   });
 
   it('integrates with UniswapV4 on Polygon for SELL quotes, BUY rejection, prefunded calldata, and native POL/WPOL top pools', async () => {
