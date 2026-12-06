@@ -23,6 +23,7 @@ import {
   MEV_CAPTURE_ADDRESS,
   ORACLE_ADDRESS,
   TWAMM_ADDRESS,
+  ZERO_SEED_LAUNCH_ADDRESS,
 } from './config';
 import { FullRangePool, FullRangePoolState } from './pools/full-range';
 import { StableswapPool } from './pools/stableswap';
@@ -32,6 +33,7 @@ import { MevCapturePool } from './pools/mev-capture';
 import { TwammPool, TwammPoolState } from './pools/twamm';
 import { BoostedFeesPool, BoostedFeesPoolState } from './pools/boosted-fees';
 import { ExtensionType, extensionType } from './extension-type';
+import { ZeroSeedLaunchPool } from './pools/zero-seed-launch';
 
 export const EVENT_EMITTERS = [
   CORE_ADDRESS,
@@ -41,6 +43,7 @@ export const EVENT_EMITTERS = [
 
 const SUBGRAPH_PAGE_SIZE = 1000;
 const SUBGRAPH_EXTENSIONS = [
+  ZERO_SEED_LAUNCH_ADDRESS,
   ORACLE_ADDRESS,
   TWAMM_ADDRESS,
   MEV_CAPTURE_ADDRESS,
@@ -245,7 +248,7 @@ export class EkuboV3PoolManager implements EventSubscriber {
         }
 
         try {
-          this.handlePoolInitialized(
+          await this.handlePoolInitialized(
             this.contracts.core.interface.decodeEventLog(
               this.poolInitializedFragment,
               log.data,
@@ -529,6 +532,7 @@ export class EkuboV3PoolManager implements EventSubscriber {
           case ExtensionType.NoSwapCallPoints:
           case ExtensionType.Oracle:
           case ExtensionType.MevCapture:
+          case ExtensionType.ZeroSeedLaunch:
             otherPoolKeys.push(poolKeyWithInitBlockNumber);
             break;
           default:
@@ -636,6 +640,18 @@ export class EkuboV3PoolManager implements EventSubscriber {
                     }
                   } else if (isConcentratedKey(poolKey)) {
                     switch (extType) {
+                      case ExtensionType.ZeroSeedLaunch:
+                        await addPool<
+                          ConcentratedPoolTypeConfig,
+                          ConcentratedPoolState.Object,
+                          ZeroSeedLaunchPool
+                        >(
+                          ZeroSeedLaunchPool,
+                          undefined,
+                          initBlockNumber,
+                          poolKey,
+                        );
+                        break;
                       case ExtensionType.NoSwapCallPoints:
                         await addPool(
                           ConcentratedPool,
@@ -831,7 +847,7 @@ export class EkuboV3PoolManager implements EventSubscriber {
     this.poolsByString.clear();
   }
 
-  private handlePoolInitialized(
+  private async handlePoolInitialized(
     ev: Result,
     blockHeader: Readonly<BlockHeader>,
   ) {
@@ -892,6 +908,13 @@ export class EkuboV3PoolManager implements EventSubscriber {
           );
       }
     } else if (isConcentratedKey(poolKey)) {
+      if (extensionType(extension) === ExtensionType.ZeroSeedLaunch) {
+        const pool = new ZeroSeedLaunchPool(...commonArgs, poolKey);
+        pool.isTracking = this.isTracking;
+        await pool.updateState(blockNumber);
+        this.setPool(pool);
+        return;
+      }
       const concentratedPoolState =
         ConcentratedPoolState.fromPoolInitialization(state);
 
