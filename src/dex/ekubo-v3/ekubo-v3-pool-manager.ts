@@ -23,6 +23,7 @@ import {
   MEV_CAPTURE_ADDRESS,
   ORACLE_ADDRESS,
   TWAMM_ADDRESS,
+  ZERO_SEED_LAUNCH_ADDRESS,
 } from './config';
 import { FullRangePool, FullRangePoolState } from './pools/full-range';
 import { StableswapPool } from './pools/stableswap';
@@ -32,10 +33,7 @@ import { MevCapturePool } from './pools/mev-capture';
 import { TwammPool, TwammPoolState } from './pools/twamm';
 import { BoostedFeesPool, BoostedFeesPoolState } from './pools/boosted-fees';
 import { ExtensionType, extensionType } from './extension-type';
-import {
-  ZeroSeedLaunchPool,
-  ZERO_SEED_LAUNCH_ROBINHOOD,
-} from './pools/zero-seed-launch';
+import { ZeroSeedLaunchPool } from './pools/zero-seed-launch';
 
 export const EVENT_EMITTERS = [
   CORE_ADDRESS,
@@ -45,7 +43,7 @@ export const EVENT_EMITTERS = [
 
 const SUBGRAPH_PAGE_SIZE = 1000;
 const SUBGRAPH_EXTENSIONS = [
-  ZERO_SEED_LAUNCH_ROBINHOOD,
+  ZERO_SEED_LAUNCH_ADDRESS,
   ORACLE_ADDRESS,
   TWAMM_ADDRESS,
   MEV_CAPTURE_ADDRESS,
@@ -148,7 +146,6 @@ export class EkuboV3PoolManager implements EventSubscriber {
     private readonly dexHelper: IDexHelper,
     private readonly contracts: EkuboContracts,
     private readonly subgraphId: string,
-    private readonly launchExecutionEnabled = false,
   ) {
     const {
       core: { contract: coreContract, interface: coreIface },
@@ -520,10 +517,7 @@ export class EkuboV3PoolManager implements EventSubscriber {
         poolKeyWithInitBlockNumber,
       ) => {
         switch (
-          extensionType(
-            poolKeyWithInitBlockNumber.key.config.extension,
-            this.dexHelper.config.data.network,
-          )
+          extensionType(poolKeyWithInitBlockNumber.key.config.extension)
         ) {
           case ExtensionType.Twamm:
             twammPoolKeys.push(
@@ -538,11 +532,8 @@ export class EkuboV3PoolManager implements EventSubscriber {
           case ExtensionType.NoSwapCallPoints:
           case ExtensionType.Oracle:
           case ExtensionType.MevCapture:
-            otherPoolKeys.push(poolKeyWithInitBlockNumber);
-            break;
           case ExtensionType.ZeroSeedLaunch:
-            if (this.launchExecutionEnabled)
-              otherPoolKeys.push(poolKeyWithInitBlockNumber);
+            otherPoolKeys.push(poolKeyWithInitBlockNumber);
             break;
           default:
             this.logger.debug(
@@ -614,10 +605,7 @@ export class EkuboV3PoolManager implements EventSubscriber {
             await Promise.all(
               fetchedData.map(async (data, i) => {
                 const { key: poolKey, initBlockNumber } = batch[i];
-                const extType = extensionType(
-                  poolKey.config.extension,
-                  this.dexHelper.config.data.network,
-                );
+                const extType = extensionType(poolKey.config.extension);
 
                 try {
                   if (isStableswapKey(poolKey)) {
@@ -920,11 +908,7 @@ export class EkuboV3PoolManager implements EventSubscriber {
           );
       }
     } else if (isConcentratedKey(poolKey)) {
-      if (
-        extensionType(extension, this.dexHelper.config.data.network) ===
-        ExtensionType.ZeroSeedLaunch
-      ) {
-        if (!this.launchExecutionEnabled) return;
+      if (extensionType(extension) === ExtensionType.ZeroSeedLaunch) {
         const pool = new ZeroSeedLaunchPool(...commonArgs, poolKey);
         pool.isTracking = this.isTracking;
         await pool.updateState(blockNumber);

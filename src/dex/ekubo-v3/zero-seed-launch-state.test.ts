@@ -2,11 +2,9 @@ import { Interface } from '@ethersproject/abi';
 import { StaticJsonRpcProvider } from '@ethersproject/providers';
 import { BigNumber } from 'ethers';
 import { hexlify, hexZeroPad } from 'ethers/lib/utils';
-import { SwapSide } from '@paraswap/core';
 import { IDexHelper } from '../../dex-helper';
-import { EkuboV3 } from './ekubo-v3';
 import { EkuboV3PoolManager } from './ekubo-v3-pool-manager';
-import { DEX_KEY, ROUTER_ADDRESS } from './config';
+import { DEX_KEY, ZERO_SEED_LAUNCH_ADDRESS } from './config';
 import { ekuboContracts } from './utils';
 import { PoolKey, PoolConfig, ConcentratedPoolTypeConfig } from './pools/utils';
 import { fixedSqrtRatioToFloat } from './pools/math/sqrt-ratio';
@@ -14,15 +12,13 @@ import { toSqrtRatio } from './pools/math/tick';
 import {
   ZeroSeedLaunchPool,
   ZERO_SEED_LAUNCH_ABI,
-  ZERO_SEED_LAUNCH_ROBINHOOD,
 } from './pools/zero-seed-launch';
-import RouterABI from '../../abi/ekubo-v3/mev-capture-router.json';
 
 const key = new PoolKey(
   0n,
   256n,
   new PoolConfig(
-    BigInt(ZERO_SEED_LAUNCH_ROBINHOOD),
+    BigInt(ZERO_SEED_LAUNCH_ADDRESS),
     0n,
     new ConcentratedPoolTypeConfig(17990),
   ),
@@ -46,7 +42,7 @@ const launchData = (
     ],
   ]);
 
-function context(network = 4663) {
+function context(network = 1) {
   const provider = new StaticJsonRpcProvider('http://127.0.0.1:8545', network);
   const header = { number: 42, hash: '0xabc', timestamp: 1000 };
   const getBlock = jest
@@ -106,7 +102,7 @@ describe('launch pinned state and discovery', () => {
     });
     const [request, block] = call.mock.calls[0];
     expect(await block).toBe(42);
-    expect(await request.to).toBe(ZERO_SEED_LAUNCH_ROBINHOOD);
+    expect(await request.to).toBe(ZERO_SEED_LAUNCH_ADDRESS);
     expect(await request.data).toBe(
       iface.encodeFunctionData('getLaunch', [
         hexZeroPad(hexlify(key.numId), 32),
@@ -118,7 +114,7 @@ describe('launch pinned state and discovery', () => {
     expect(() => pool.quote(1n, key.token0, 43)).toThrow('requested block');
   });
 
-  test('rejects reorg, missing header, absent launch and unsupported chain', async () => {
+  test('rejects reorg, missing header, absent launch and another extension', async () => {
     const reorg = context();
     reorg.getBlock
       .mockResolvedValueOnce(reorg.header as any)
@@ -136,24 +132,42 @@ describe('launch pinned state and discovery', () => {
     await expect(unknown.pool.generateState(42)).rejects.toThrow(
       'Unknown launch',
     );
-    const wrongChain = context(1);
-    await expect(wrongChain.pool.generateState(42)).rejects.toThrow(
+    const other = context();
+    const otherKey = new PoolKey(
+      key.token0,
+      key.token1,
+      new PoolConfig(
+        BigInt(ZERO_SEED_LAUNCH_ADDRESS) + 1n,
+        0n,
+        new ConcentratedPoolTypeConfig(17990),
+      ),
+    );
+    const otherPool = new ZeroSeedLaunchPool(
+      DEX_KEY,
+      other.helper,
+      other.logger,
+      other.contracts,
+      42,
+      otherKey,
+    );
+    await expect(otherPool.generateState(42)).rejects.toThrow(
       'Unsupported launch',
     );
-    expect(wrongChain.call).not.toHaveBeenCalled();
+    expect(other.call).not.toHaveBeenCalled();
   });
 
-  test.each([false, true])(
-    'Core initialization discovery, forwarding enabled=%s',
-    async enabled => {
-      const { helper, contracts, logger, getQuoteData, header } = context();
+  // Ethereum, Arbitrum, Base and Robinhood: no chain-ID gate
+  test.each([1, 42161, 8453, 4663])(
+    'Core initialization discovery on chain %i',
+    async network => {
+      const { helper, contracts, logger, getQuoteData, header } =
+        context(network);
       const manager = new EkuboV3PoolManager(
         DEX_KEY,
         logger,
         helper,
         contracts,
         'fixture',
-        enabled,
       );
       const event = contracts.core.interface.encodeEventLog(
         contracts.core.interface.getEvent('PoolInitialized'),
@@ -177,64 +191,10 @@ describe('launch pinned state and discovery', () => {
         42,
       );
       expect(logger.error).not.toHaveBeenCalled();
-      expect(manager.poolsByBI.has(key.numId)).toBe(enabled);
-      expect(getQuoteData).toHaveBeenCalledTimes(enabled ? 1 : 0);
-      if (enabled)
-        expect(manager.poolsByBI.get(key.numId)).toBeInstanceOf(
-          ZeroSeedLaunchPool,
-        );
+      expect(getQuoteData).toHaveBeenCalledTimes(1);
+      expect(manager.poolsByBI.get(key.numId)).toBeInstanceOf(
+        ZeroSeedLaunchPool,
+      );
     },
   );
-});
-
-describe('launch forwarding configuration', () => {
-  const data = {
-    poolKeyAbi: key.toAbi(),
-    isToken1: false,
-    skipAhead: { '100': 1 },
-  };
-  const routerIface = new Interface(RouterABI);
-  const build = (
-    config: object,
-    side = SwapSide.SELL,
-    poolKeyAbi = data.poolKeyAbi,
-  ) =>
-    EkuboV3.prototype.getDexParam.call(
-      { network: 4663, config, routerIface } as any,
-      key.toAbi().token0,
-      key.toAbi().token1,
-      '100',
-      '100',
-      '0x0000000000000000000000000000000000000002',
-      { ...data, poolKeyAbi },
-      side,
-      '0x0000000000000000000000000000000000000003',
-    );
-
-  test('requires explicit forwarding router and preserves the signed swap ABI', () => {
-    expect(() => build({})).toThrow('forwarding router');
-    const router = '0x0000000000000000000000000000000000000004';
-    for (const side of [SwapSide.SELL, SwapSide.BUY]) {
-      const result = build({ zeroSeedLaunchRouter: router }, side);
-      expect(result.targetExchange).toBe(router);
-      const decoded = routerIface.decodeFunctionData(
-        'swapAllowPartialFill((address,address,bytes32),bytes32,address)',
-        result.exchangeData,
-      );
-      expect(decoded[0].config).toBe(data.poolKeyAbi.config);
-      expect(
-        BigNumber.from('0x' + decoded[1].slice(26, 58))
-          .fromTwos(128)
-          .toString(),
-      ).toBe(side === SwapSide.SELL ? '100' : '-100');
-    }
-    const regular = new PoolKey(
-      key.token0,
-      key.token1,
-      new PoolConfig(0n, 0n, new ConcentratedPoolTypeConfig(17990)),
-    );
-    expect(build({}, SwapSide.SELL, regular.toAbi()).targetExchange).toBe(
-      ROUTER_ADDRESS,
-    );
-  });
 });

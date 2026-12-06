@@ -8,8 +8,8 @@ import {
   quoteZeroSeedLaunch,
   LaunchState,
   ZERO_SEED_LAUNCH_ABI,
-  ZERO_SEED_LAUNCH_ROBINHOOD,
 } from './zero-seed-launch';
+import { ZERO_SEED_LAUNCH_ADDRESS } from '../config';
 
 // Local Core/router vectors, evm-contracts 1d74ed414a5a91100440b128ef07fbe15acf37a5,
 // test/vectors/zero-seed-launch.json v8. These are not live execution evidence.
@@ -55,7 +55,7 @@ const key = new PoolKey(
   0n,
   256n,
   new PoolConfig(
-    BigInt(ZERO_SEED_LAUNCH_ROBINHOOD),
+    BigInt(ZERO_SEED_LAUNCH_ADDRESS),
     0n,
     new ConcentratedPoolTypeConfig(17990),
   ),
@@ -197,18 +197,19 @@ describe('final zero-seed launch', () => {
     expect(() => quoteZeroSeedLaunch(key, 1n, inputIs1, s)).toThrow('snapshot');
   });
 
-  test('the final ABI is chain/address specific', () => {
+  test('the final ABI is recognized by its exact extension address', () => {
     expect(new Interface(ZERO_SEED_LAUNCH_ABI).getSighash('getLaunch')).toBe(
       '0x7d1d589c',
     );
-    expect(extensionType(BigInt(ZERO_SEED_LAUNCH_ROBINHOOD), 4663)).toBe(
+    expect(extensionType(BigInt(ZERO_SEED_LAUNCH_ADDRESS))).toBe(
       ExtensionType.ZeroSeedLaunch,
     );
-    expect(extensionType(BigInt(ZERO_SEED_LAUNCH_ROBINHOOD), 1)).toBe(
+    // same call points, different address
+    expect(extensionType(0x5100000000000000000000000000000000000000n)).toBe(
       ExtensionType.Unknown,
     );
-    expect(
-      extensionType(0x5100000000000000000000000000000000000000n, 4663),
-    ).toBe(ExtensionType.Unknown);
+    expect(extensionType(BigInt(ZERO_SEED_LAUNCH_ADDRESS) + 1n)).toBe(
+      ExtensionType.Unknown,
+    );
   });
 });

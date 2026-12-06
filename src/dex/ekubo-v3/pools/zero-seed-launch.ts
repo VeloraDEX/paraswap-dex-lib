@@ -9,10 +9,8 @@ import {
 import { ConcentratedPoolTypeConfig, PoolKey } from './utils';
 import { amountBeforeFee, computeFee, isPriceIncreasing } from './math/swap';
 import { MAX_TICK, MIN_TICK, toSqrtRatio } from './math/tick';
+import { ZERO_SEED_LAUNCH_ADDRESS } from '../config';
 
-export const ZERO_SEED_LAUNCH_ROBINHOOD =
-  '0x517621Ea1bf51F31826819b118fa4dfEb4D198D2';
-export const ZERO_SEED_LAUNCH_CHAIN = 4663;
 export const ZERO_SEED_LAUNCH_ABI = [
   'function getLaunch(bytes32) view returns (tuple(address controller,uint64 tradingStart,uint64 decayRateX32,uint64 initialFee,uint64 finalFee,int32 tickLower,int32 tickUpper))',
 ];
@@ -109,7 +107,7 @@ export function quoteZeroSeedLaunch(
 
 export class ZeroSeedLaunchPool extends ConcentratedPool {
   private readonly launchContract = new Contract(
-    ZERO_SEED_LAUNCH_ROBINHOOD,
+    ZERO_SEED_LAUNCH_ADDRESS,
     ZERO_SEED_LAUNCH_ABI,
     this.dexHelper.provider,
   );
@@ -117,10 +115,7 @@ export class ZeroSeedLaunchPool extends ConcentratedPool {
   public override async generateState(
     blockNumber: number,
   ): Promise<DeepReadonly<LaunchState>> {
-    if (
-      this.dexHelper.config.data.network !== ZERO_SEED_LAUNCH_CHAIN ||
-      this.key.config.extension !== BigInt(ZERO_SEED_LAUNCH_ROBINHOOD)
-    ) {
+    if (this.key.config.extension !== BigInt(ZERO_SEED_LAUNCH_ADDRESS)) {
       throw new Error('Unsupported launch deployment');
     }
     const provider = this.dexHelper.provider;

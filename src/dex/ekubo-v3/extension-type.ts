@@ -3,11 +3,8 @@ import {
   MEV_CAPTURE_ADDRESS,
   ORACLE_ADDRESS,
   TWAMM_ADDRESS,
+  ZERO_SEED_LAUNCH_ADDRESS,
 } from './config';
-import {
-  ZERO_SEED_LAUNCH_CHAIN,
-  ZERO_SEED_LAUNCH_ROBINHOOD,
-} from './pools/zero-seed-launch';
 
 export const enum ExtensionType {
   Unknown,
@@ -27,17 +24,10 @@ const KNOWN_EXTENSION_TYPES = new Map<bigint, ExtensionType>([
     BigInt(BOOSTED_FEES_CONCENTRATED_ADDRESS),
     ExtensionType.BoostedFeesConcentrated,
   ],
+  [BigInt(ZERO_SEED_LAUNCH_ADDRESS), ExtensionType.ZeroSeedLaunch],
 ]);
 
-export function extensionType(
-  extension: bigint,
-  chainId?: number,
-): ExtensionType {
-  if (
-    chainId === ZERO_SEED_LAUNCH_CHAIN &&
-    extension === BigInt(ZERO_SEED_LAUNCH_ROBINHOOD)
-  )
-    return ExtensionType.ZeroSeedLaunch;
+export function extensionType(extension: bigint): ExtensionType {
   const known = KNOWN_EXTENSION_TYPES.get(extension);
   if (typeof known !== 'undefined') {
     return known;
