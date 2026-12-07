@@ -27,16 +27,19 @@ import joi from 'joi';
 import AugustusV6ABI from './abi/augustus-v6/ABI.json';
 import { validateAndCast } from './lib/validators';
 import { isAxiosError, isETHAddress, uuidToBytes16 } from './utils';
-import {
-  DepositWithdrawReturn,
-  IWethDepositorWithdrawer,
-} from './dex/weth/types';
+import { IWethDepositorWithdrawer } from './dex/weth/types';
 import { DexAdapterService } from './dex';
 import { Weth } from './dex/weth/weth';
 import ERC20ABI from './abi/erc20.json';
 import { ExecutorDetector } from './executor/ExecutorDetector';
 import { ExecutorBytecodeBuilder } from './executor/ExecutorBytecodeBuilder';
 import { Executors } from './executor/types';
+import {
+  buildEncodingRoutes,
+  EncodingLeaf,
+  getEncodingLeaves,
+  getRouteSequences,
+} from './executor/multi-route';
 import { IDexTxBuilder } from './dex/idex';
 import {
   ContractMethod,
@@ -240,58 +243,60 @@ export class GenericSwapTransactionBuilder {
     getDexParamOptions?: GetDexParamOptions,
   ): Promise<string> {
     const side = priceRoute.side;
+    // One entry per swapExchange, in the order the bytecode builders index
+    // `exchangeParams`. Without merged swaps that is plain `bestRoute` order;
+    // with them, a swap shared by several routes appears once, with the
+    // amounts of all those routes (see executor/multi-route.ts).
+    const leaves = getEncodingLeaves(buildEncodingRoutes(priceRoute));
     const rawDexParams = await Promise.all(
-      priceRoute.bestRoute.flatMap((route, routeIndex) =>
-        route.swaps.flatMap((swap, swapIndex) =>
-          swap.swapExchanges.map(async se => {
-            const primary = await this.buildSingleExchangeParam(
+      leaves.map(async ({ swap: encodingSwap, swapExchange: se }) => {
+        const { swap, routeIndex, swapIndex } = encodingSwap;
+        const primary = await this.buildSingleExchangeParam(
+          priceRoute,
+          routeIndex,
+          swap,
+          swapIndex,
+          se,
+          minMaxAmount,
+          bytecodeBuilder,
+          getDexParamOptions,
+        );
+
+        // Revertable-fallback alternative attached at pricing, built the
+        // same way as the primary. Executor01 encodes a single route-level
+        // executor->Augustus forward shaped by the primary, so a fallback
+        // behind a false-recipient primary must also keep its output on
+        // the executor (Executor02 forwards per-branch and needs nothing).
+        const fallback = se.fallback
+          ? await this.buildSingleExchangeParam(
               priceRoute,
               routeIndex,
               swap,
               swapIndex,
-              se,
+              se.fallback,
               minMaxAmount,
               bytecodeBuilder,
               getDexParamOptions,
-            );
+              {
+                executorIsDestReceiverOnGroupPrimary:
+                  bytecodeBuilder.type === Executors.ONE &&
+                  !primary.dexParams.dexFuncHasRecipient,
+              },
+            )
+          : undefined;
 
-            // Revertable-fallback alternative attached at pricing, built the
-            // same way as the primary. Executor01 encodes a single route-level
-            // executor->Augustus forward shaped by the primary, so a fallback
-            // behind a false-recipient primary must also keep its output on
-            // the executor (Executor02 forwards per-branch and needs nothing).
-            const fallback = se.fallback
-              ? await this.buildSingleExchangeParam(
-                  priceRoute,
-                  routeIndex,
-                  swap,
-                  swapIndex,
-                  se.fallback,
-                  minMaxAmount,
-                  bytecodeBuilder,
-                  getDexParamOptions,
-                  {
-                    executorIsDestReceiverOnGroupPrimary:
-                      bytecodeBuilder.type === Executors.ONE &&
-                      !primary.dexParams.dexFuncHasRecipient,
-                  },
-                )
-              : undefined;
-
-            return {
-              ...primary,
-              fallback,
-              fallbackParam: fallback
-                ? await this.buildFallbackBuildParam(
-                    bytecodeBuilder,
-                    swap,
-                    fallback.dexParams,
-                  )
-                : undefined,
-            };
-          }),
-        ),
-      ),
+        return {
+          ...primary,
+          fallback,
+          fallbackParam: fallback
+            ? await this.buildFallbackBuildParam(
+                bytecodeBuilder,
+                swap,
+                fallback.dexParams,
+              )
+            : undefined,
+        };
+      }),
     );
 
     const { exchangeParams, srcAmountWethToDeposit, destAmountWethToWithdraw } =
@@ -327,9 +332,8 @@ export class GenericSwapTransactionBuilder {
 
     const buildExchangeParams = await this.addDexExchangeApproveParams(
       bytecodeBuilder,
-      priceRoute,
+      leaves,
       exchangeParams,
-      maybeWethCallData,
     );
 
     rawDexParams.forEach((se, idx) => {
@@ -1124,9 +1128,8 @@ export class GenericSwapTransactionBuilder {
 
   private async addDexExchangeApproveParams(
     bytecodeBuilder: ExecutorBytecodeBuilder,
-    priceRoute: OptimalRate,
+    leaves: EncodingLeaf[],
     dexExchangeParams: DexExchangeParamWithBooleanNeedWrapNative[],
-    maybeWethCallData?: DepositWithdrawReturn,
   ): Promise<DexExchangeBuildParam[]> {
     const spender = bytecodeBuilder.getAddress();
     const tokenTargetMapping: {
@@ -1134,32 +1137,24 @@ export class GenericSwapTransactionBuilder {
       exchangeParamIndex: number;
     }[] = [];
 
-    let currentExchangeParamIndex = 0;
+    leaves.forEach(({ swap, exchangeParamIndex }) => {
+      const curExchangeParam = dexExchangeParams[exchangeParamIndex];
+      const approveParams = bytecodeBuilder.getApprovalTokenAndTarget(
+        swap.swap,
+        curExchangeParam,
+      );
 
-    priceRoute.bestRoute.flatMap(route =>
-      route.swaps.flatMap(swap =>
-        swap.swapExchanges.map(async se => {
-          const curExchangeParam = dexExchangeParams[currentExchangeParamIndex];
-          const approveParams = bytecodeBuilder.getApprovalTokenAndTarget(
-            swap,
-            curExchangeParam,
-          );
-
-          if (approveParams) {
-            tokenTargetMapping.push({
-              params: [
-                approveParams.token,
-                approveParams.target,
-                !!curExchangeParam.permit2Approval,
-              ],
-              exchangeParamIndex: currentExchangeParamIndex,
-            });
-          }
-
-          currentExchangeParamIndex++;
-        }),
-      ),
-    );
+      if (approveParams) {
+        tokenTargetMapping.push({
+          params: [
+            approveParams.token,
+            approveParams.target,
+            !!curExchangeParam.permit2Approval,
+          ],
+          exchangeParamIndex,
+        });
+      }
+    });
 
     const approvals = this.skipApprovalCheck // used only for testing outdated price routes
       ? tokenTargetMapping.map(t => false)
@@ -1187,6 +1182,8 @@ export class GenericSwapTransactionBuilder {
     return dexExchangeBuildParams;
   }
 
+  // `exchangeParams` is indexed like the encoding routes, not like
+  // `bestRoute`: a swap merged across routes has a single set of params.
   private hasAnyRouteWithEthAndDifferentNeedWrapNative(
     priceRoute: OptimalRate,
     exchangeParams: DexExchangeParamWithBooleanNeedWrapNative[],
@@ -1194,27 +1191,18 @@ export class GenericSwapTransactionBuilder {
     const eth = ETHER_ADDRESS.toLowerCase();
     const weth =
       this.dexAdapterService.dexHelper.config.data.wrappedNativeTokenAddress.toLowerCase();
+    const isNative = (token: Address) =>
+      token.toLowerCase() === weth || token.toLowerCase() === eth;
 
-    let currentExchangeParamIndex = 0;
-
-    return !priceRoute.bestRoute.every(route => {
-      const swapExchangeParams: DexExchangeParamWithBooleanNeedWrapNative[] =
-        [];
-
-      route.swaps.forEach(swap => {
-        swap.swapExchanges.forEach(se => {
-          const curExchangeParam = exchangeParams[currentExchangeParamIndex];
-          currentExchangeParamIndex++;
-          if (
-            swap.destToken.toLowerCase() === weth ||
-            swap.destToken.toLowerCase() === eth ||
-            swap.srcToken.toLowerCase() === weth ||
-            swap.srcToken.toLowerCase() === eth
-          ) {
-            swapExchangeParams.push(curExchangeParam);
-          }
-        });
-      });
+    return !buildEncodingRoutes(priceRoute).every(route => {
+      const swapExchangeParams = getRouteSequences(route)
+        .flatMap(sequence => sequence.swaps)
+        .filter(
+          ({ swap }) => isNative(swap.srcToken) || isNative(swap.destToken),
+        )
+        .flatMap(({ exchangeParamIndexes }) =>
+          exchangeParamIndexes.map(index => exchangeParams[index]),
+        );
 
       return (
         swapExchangeParams.every(p => p.needWrapNative === true) ||

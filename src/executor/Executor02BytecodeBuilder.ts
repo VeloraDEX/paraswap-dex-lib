@@ -1,10 +1,5 @@
 import { ethers } from 'ethers';
-import {
-  OptimalRoute,
-  OptimalRate,
-  OptimalSwap,
-  OptimalSwapExchange,
-} from '@paraswap/core';
+import { OptimalRate, OptimalSwap, OptimalSwapExchange } from '@paraswap/core';
 import {
   DexExchangeBuildParam,
   DexExchangeParamWithBooleanNeedWrapNative,
@@ -27,21 +22,44 @@ import {
   ZEROS_4_BYTES,
   DEFAULT_RETURN_AMOUNT_POS,
 } from './constants';
+import {
+  buildEncodingRoutes,
+  EncodingRoute,
+  EncodingSwap,
+  getFirstSwaps,
+  getLastSwaps,
+  getRouteSequences,
+  SwapSequence,
+} from './multi-route';
 
 const {
   utils: { hexlify, hexDataLength, hexConcat, hexZeroPad, solidityPack },
 } = ethers;
 
+type Flags = { approves: Flag[]; dexes: Flag[]; wrap: Flag };
+
+// Wrap/unwrap bookkeeping of one sequence of swaps. Kept per sequence: the
+// swap indexes are positions inside the sequence, and what a branch of a fork
+// wraps is of no concern to its siblings.
+type SequenceState = {
+  // swapIndex -> a wrap was appended after the swap
+  wrapToSwapMap: { [swapIndex: number]: boolean };
+  // swapIndex -> the swap unwrapped its output
+  unwrapToSwapMap: { [swapIndex: number]: boolean };
+  // exchangeParamIndex -> the exchange wrapped its own input
+  wrapToSwapExchangeMap: { [exchangeParamIndex: number]: boolean };
+};
+
 export type Executor02SingleSwapCallDataParams = {
-  routeIndex: number;
+  routes: EncodingRoute[];
+  sequence: SwapSequence;
   swapIndex: number;
-  wrapToSwapMap: { [key: number]: boolean };
-  unwrapToSwapMap: { [key: number]: boolean };
-  wrapToSwapExchangeMap: { [key: string]: boolean };
-  swap: OptimalSwap;
+  state: SequenceState;
 };
 
 export type Executor02DexCallDataParams = {
+  routes: EncodingRoute[];
+  swap: EncodingSwap;
   swapExchange: OptimalSwapExchange<any>;
 };
 
@@ -56,14 +74,57 @@ type GroupBranchEndState = {
 // held as raw ETH on the executor, or already delivered to Augustus.
 type EthDestOutcome = 'weth' | 'eth' | 'sent';
 
+const newSequenceState = (): SequenceState => ({
+  wrapToSwapMap: {},
+  unwrapToSwapMap: {},
+  wrapToSwapExchangeMap: {},
+});
+
+const wrapWasAdded = (state: SequenceState): boolean =>
+  Object.values(state.wrapToSwapMap).includes(true) ||
+  Object.values(state.wrapToSwapExchangeMap).includes(true);
+
 /**
  * Class to build bytecode for Executor02 - simpleSwap with N DEXs (VERTICAL_BRANCH), multiSwaps (VERTICAL_BRANCH_HORIZONTAL_SEQUENCE) and megaswaps (NESTED_VERTICAL_BRANCH_HORIZONTAL_SEQUENCE)
+ *
+ * The builder walks the tree produced by `buildEncodingRoutes` rather than
+ * `priceRoute.bestRoute` itself, which is what lets several routes of a
+ * megaswap share a swap (multi-route, see ./multi-route.ts). A swap is always
+ * encoded relative to the sequence it sits in: for a plain route that is the
+ * whole route, for a multi-route it is the shared head, the shared tail or one
+ * branch of the fork. `exchangeParams` stays a flat array; every swap carries
+ * the indexes of its exchanges in it.
  */
 export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
   Executor02SingleSwapCallDataParams,
   Executor02DexCallDataParams
 > {
   type = Executors.TWO;
+
+  private isSimpleSwap(priceRoute: OptimalRate): boolean {
+    return (
+      priceRoute.bestRoute.length === 1 &&
+      priceRoute.bestRoute[0].swaps.length === 1
+    );
+  }
+
+  private isMegaSwap(priceRoute: OptimalRate): boolean {
+    return priceRoute.bestRoute.length > 1;
+  }
+
+  private isMultiSwap(priceRoute: OptimalRate): boolean {
+    return (
+      !this.isMegaSwap(priceRoute) && priceRoute.bestRoute[0].swaps.length > 1
+    );
+  }
+
+  // The last swap of its path: nothing in the route consumes its output.
+  private isLastSwapOfPath(sequence: SwapSequence, swapIndex: number): boolean {
+    return (
+      swapIndex === sequence.swaps.length - 1 && !sequence.feedsNextSegment
+    );
+  }
+
   /**
    * Executor02 Flags:
    * switch (flag % 4):
@@ -77,21 +138,15 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
    * case 1: check eth balance after swap
    * case 2: check destToken balance after swap
    */
-  protected buildSimpleSwapFlags(
-    priceRoute: OptimalRate,
-    exchangeParams: DexExchangeBuildParam[],
-    routeIndex: number,
-    swapIndex: number,
-    swapExchangeIndex: number,
-    exchangeParamIndex: number,
+  private buildSimpleSwapExchangeFlags(
+    swap: OptimalSwap,
+    exchangeParam: DexExchangeBuildParam,
     maybeWethCallData?: DepositWithdrawReturn,
   ): { dexFlag: Flag; approveFlag: Flag } {
-    const { srcToken, destToken } =
-      priceRoute.bestRoute[routeIndex].swaps[swapIndex];
+    const { srcToken, destToken } = swap;
     const isEthSrc = isETHAddress(srcToken);
     const isEthDest = isETHAddress(destToken);
 
-    const exchangeParam = exchangeParams[exchangeParamIndex];
     const {
       dexFuncHasRecipient,
       needWrapNative,
@@ -178,30 +233,30 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
    * case 1: check eth balance after swap
    * case 2: check destToken balance after swap
    */
-  protected buildMultiMegaSwapFlags(
+  private buildMultiMegaSwapExchangeFlags(
     priceRoute: OptimalRate,
-    exchangeParams: DexExchangeBuildParam[],
-    routeIndex: number,
+    sequence: SwapSequence,
     swapIndex: number,
     swapExchangeIndex: number,
-    exchangeParamIndex: number,
+    exchangeParams: DexExchangeBuildParam[],
     maybeWethCallData?: DepositWithdrawReturn,
   ): { dexFlag: Flag; approveFlag: Flag } {
-    const route = priceRoute.bestRoute[routeIndex];
-    const swap = route.swaps[swapIndex];
+    const encodingSwap = sequence.swaps[swapIndex];
+    const swap = encodingSwap.swap;
 
+    const exchangeParamIndex =
+      encodingSwap.exchangeParamIndexes[swapExchangeIndex];
     const exchangeParam = exchangeParams[exchangeParamIndex];
 
     const { srcToken, destToken } = swap;
     const applyVerticalBranching = this.doesSwapNeedToApplyVerticalBranching(
       priceRoute,
-      routeIndex,
       swap,
     );
 
-    const isHorizontalSequence = route.swaps.length > 1; // check if route is a multi-swap (horizontal sequence)
+    const isHorizontalSequence = sequence.swaps.length > 1; // check if route is a multi-swap (horizontal sequence)
     const isFirstSwap = swapIndex === 0;
-    const isLastSwap = !isFirstSwap && swapIndex === route.swaps.length - 1;
+    const isLastSwap = !isFirstSwap && swapIndex === sequence.swaps.length - 1;
 
     const {
       dexFuncHasRecipient,
@@ -210,15 +265,11 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       specialDexFlag,
       specialDexSupportsInsertFromAmount,
       swappedAmountNotPresentInExchangeData,
-      wethAddress,
       sendEthButSupportsInsertFromAmount,
     } = exchangeParam;
 
     const isEthSrc = isETHAddress(srcToken);
     const isEthDest = isETHAddress(destToken);
-    const isWethDest =
-      (wethAddress && destToken.toLowerCase() === wethAddress.toLowerCase()) ||
-      this.dexHelper.config.isWETH(destToken);
     const isWETHSrcUnwrap =
       !!needUnwrapNative && this.dexHelper.config.isWETH(srcToken);
     const isWETHDestWrap =
@@ -231,12 +282,18 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       swappedAmountNotPresentInExchangeData ||
       (isSpecialDex && !specialDexSupportsInsertFromAmount);
 
+    // The next segment of a multi-route takes its input from what this swap
+    // left on the executor, so the swap has to measure it.
+    const feedsNextSegment =
+      sequence.feedsNextSegment && swapIndex === sequence.swaps.length - 1;
+
     const forceBalanceOfCheck =
       (isSpecialDex &&
         isHorizontalSequence &&
         !applyVerticalBranching &&
         !isLastSwap) ||
-      !dexFuncHasRecipient;
+      !dexFuncHasRecipient ||
+      feedsNextSegment;
 
     const needUnwrap =
       needWrapNative && isEthDest && maybeWethCallData?.withdraw;
@@ -245,13 +302,12 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     const needCheckEthBalance = isEthDest && !needWrapNative;
 
     const anyDexOnSwapDoesntNeedWrapNative =
-      this.anyDexOnSwapDoesntNeedWrapNative(priceRoute, swap, exchangeParams);
+      this.anyDexOnSwapDoesntNeedWrapNative(encodingSwap, exchangeParams);
 
     // check if current exchange is the last with needWrapNative
     const isLastExchangeWithNeedWrapNative =
       this.isLastExchangeWithNeedWrapNative(
-        priceRoute,
-        swap,
+        encodingSwap,
         exchangeParams,
         exchangeParamIndex,
       );
@@ -327,20 +383,69 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     };
   }
 
+  // Flags of every exchange, indexed like `exchangeParams`.
+  protected buildFlags(
+    priceRoute: OptimalRate,
+    exchangeParams: DexExchangeBuildParam[],
+    maybeWethCallData?: DepositWithdrawReturn,
+    routes: EncodingRoute[] = buildEncodingRoutes(priceRoute),
+  ): Flags {
+    const isSimpleSwap = this.isSimpleSwap(priceRoute);
+    const dexes: Flag[] = [];
+    const approves: Flag[] = [];
+
+    routes.forEach(route =>
+      getRouteSequences(route).forEach(sequence =>
+        sequence.swaps.forEach((encodingSwap, swapIndex) =>
+          encodingSwap.exchangeParamIndexes.forEach(
+            (exchangeParamIndex, swapExchangeIndex) => {
+              const { dexFlag, approveFlag } = isSimpleSwap
+                ? this.buildSimpleSwapExchangeFlags(
+                    encodingSwap.swap,
+                    exchangeParams[exchangeParamIndex],
+                    maybeWethCallData,
+                  )
+                : this.buildMultiMegaSwapExchangeFlags(
+                    priceRoute,
+                    sequence,
+                    swapIndex,
+                    swapExchangeIndex,
+                    exchangeParams,
+                    maybeWethCallData,
+                  );
+
+              dexes[exchangeParamIndex] = dexFlag;
+              approves[exchangeParamIndex] = approveFlag;
+            },
+          ),
+        ),
+      ),
+    );
+
+    return {
+      dexes,
+      approves,
+      wrap:
+        isETHAddress(priceRoute.srcToken) && maybeWethCallData?.deposit
+          ? Flag.SEND_ETH_EQUAL_TO_FROM_AMOUNT_DONT_CHECK_BALANCE_AFTER_SWAP // 9
+          : Flag.INSERT_FROM_AMOUNT_CHECK_ETH_BALANCE_AFTER_SWAP, // 7
+    };
+  }
+
   protected buildDexCallData(
     params: DexCallDataParams<Executor02DexCallDataParams>,
   ): string {
     const {
       priceRoute,
+      routes,
       exchangeParamIndex,
       swapExchange,
       exchangeParams,
-      routeIndex,
-      swapIndex,
       flag,
     } = params;
 
-    const swap = priceRoute.bestRoute[routeIndex].swaps[swapIndex];
+    const encodingSwap = params.swap;
+    const swap = encodingSwap.swap;
     const exchangeParam = exchangeParams[exchangeParamIndex];
     let {
       exchangeData,
@@ -352,14 +457,14 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
 
     const routeNeedsRootUnwrapEth = this.doesRouteNeedsRootUnwrapEth(
       priceRoute,
+      routes,
       exchangeParams,
     );
 
     const needUnwrap =
       // check if current exchange is the last with needWrapNative
       this.isLastExchangeWithNeedWrapNative(
-        priceRoute,
-        swap,
+        encodingSwap,
         exchangeParams,
         exchangeParamIndex,
       ) || exchangeParam.wethAddress;
@@ -367,7 +472,7 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     const needUnwrapAfterLastSwapInRoute =
       needUnwrap &&
       isETHAddress(swap.destToken) &&
-      this.anyDexOnSwapDoesntNeedWrapNative(priceRoute, swap, exchangeParams);
+      this.anyDexOnSwapDoesntNeedWrapNative(encodingSwap, exchangeParams);
 
     const returnAmountPos =
       exchangeParam.returnAmountPos !== undefined &&
@@ -378,7 +483,6 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
 
     const applyVerticalBranching = this.doesSwapNeedToApplyVerticalBranching(
       priceRoute,
-      routeIndex,
       swap,
     );
     const dontCheckBalanceAfterSwap = flag % 3 === 0;
@@ -445,17 +549,19 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     );
   }
 
+  // Prefixes a branch of a vertical split (an exchange of a swap, a route of a
+  // megaswap, a branch of a multi-route fork) with its size, its share of the
+  // input and the position of the token that share is taken in.
   private addMultiSwapMetadata(
-    priceRoute: OptimalRate,
     exchangeParams: DexExchangeBuildParam[],
     callData: string,
     percentage: number,
-    swap: OptimalSwap,
+    encodingSwap: EncodingSwap,
     exchangeParamIndex: number,
     wrapWasAddedInSwapExchange: boolean,
     addedUnwrapForDexWithNoNeedWrapNative = false,
   ) {
-    let srcTokenAddress = swap.srcToken;
+    let srcTokenAddress = encodingSwap.swap.srcToken;
 
     let doesAnyDexOnSwapNeedsWrapNative: boolean;
     if (exchangeParamIndex > -1) {
@@ -467,7 +573,7 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     } else {
       doesAnyDexOnSwapNeedsWrapNative =
         isETHAddress(srcTokenAddress) &&
-        this.anyDexOnSwapNeedsWrapNative(priceRoute, swap, exchangeParams);
+        this.anyDexOnSwapNeedsWrapNative(encodingSwap, exchangeParams);
     }
 
     if (
@@ -551,17 +657,16 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
   }
 
   private buildVerticalBranchingCallData(
-    priceRoute: OptimalRate,
-    routeIndex: number,
+    routes: EncodingRoute[],
     exchangeParams: DexExchangeBuildParam[],
-    swap: OptimalSwap,
+    encodingSwap: EncodingSwap,
     swapCallData: string,
     flag: Flag,
     isRoot = false,
   ) {
     const data = this.packVerticalBranchingData(swapCallData);
 
-    const destTokenAddrLowered = swap.destToken.toLowerCase();
+    const destTokenAddrLowered = encodingSwap.swap.destToken.toLowerCase();
     const isEthDest = isETHAddress(destTokenAddrLowered);
 
     let anyDexOnSwapNeedsWrapNative = false;
@@ -569,34 +674,14 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     let destTokenPos: number;
 
     if (isEthDest) {
-      if (!isRoot) {
-        anyDexOnSwapNeedsWrapNative = this.anyDexOnSwapNeedsWrapNative(
-          priceRoute,
-          swap,
-          exchangeParams,
-        );
-        anyDexOnSwapDoesntNeedWrapNative =
-          this.anyDexOnSwapDoesntNeedWrapNative(
-            priceRoute,
-            swap,
-            exchangeParams,
-          );
-      } else {
-        anyDexOnSwapNeedsWrapNative = priceRoute.bestRoute.some(route =>
-          this.anyDexOnSwapNeedsWrapNative(
-            priceRoute,
-            route.swaps[route.swaps.length - 1],
-            exchangeParams,
-          ),
-        );
-        anyDexOnSwapDoesntNeedWrapNative = priceRoute.bestRoute.some(route =>
-          this.anyDexOnSwapDoesntNeedWrapNative(
-            priceRoute,
-            route.swaps[route.swaps.length - 1],
-            exchangeParams,
-          ),
-        );
-      }
+      const swaps = isRoot ? routes.flatMap(getLastSwaps) : [encodingSwap];
+
+      anyDexOnSwapNeedsWrapNative = swaps.some(swap =>
+        this.anyDexOnSwapNeedsWrapNative(swap, exchangeParams),
+      );
+      anyDexOnSwapDoesntNeedWrapNative = swaps.some(swap =>
+        this.anyDexOnSwapDoesntNeedWrapNative(swap, exchangeParams),
+      );
     }
 
     if (
@@ -618,6 +703,30 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       destTokenPos = destTokenAddrIndex / 2 - 40;
     }
 
+    const fromAmountPos = hexDataLength(data) - 64 - 28; // 64 (position), 28 (selector padding);
+
+    return this.packVerticalBranchingCallData(
+      data,
+      fromAmountPos,
+      destTokenPos < 0 ? 0 : destTokenPos,
+      flag,
+    );
+  }
+
+  // The fork of a multi-route: its branches run side by side, each on its own
+  // share of the fork's input, and all deliver the same token.
+  private buildForkCallData(
+    destToken: string,
+    branchesCallData: string,
+    flag: Flag,
+  ) {
+    const data = this.packVerticalBranchingData(branchesCallData);
+
+    const destTokenAddrIndex = data
+      .replace('0x', '')
+      .indexOf(destToken.toLowerCase().replace('0x', ''));
+
+    const destTokenPos = destTokenAddrIndex / 2 - 40;
     const fromAmountPos = hexDataLength(data) - 64 - 28; // 64 (position), 28 (selector padding);
 
     return this.packVerticalBranchingCallData(
@@ -664,11 +773,11 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
    */
   private wrapInRevertableGroup(
     priceRoute: OptimalRate,
-    routeIndex: number,
+    routes: EncodingRoute[],
+    sequence: SwapSequence,
     swapIndex: number,
     swapExchangeIndex: number,
     exchangeParams: DexExchangeBuildParam[],
-    exchangeParamIndex: number,
     tryBlock: string,
     allowToAddWrap: boolean,
     prevBranchWasWrapped: boolean,
@@ -678,8 +787,11 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     maybeWethCallData?: DepositWithdrawReturn,
     applyVerticalBranching?: boolean,
   ): string {
-    const swap = priceRoute.bestRoute[routeIndex].swaps[swapIndex];
+    const encodingSwap = sequence.swaps[swapIndex];
+    const swap = encodingSwap.swap;
     const swapExchange = swap.swapExchanges[swapExchangeIndex];
+    const exchangeParamIndex =
+      encodingSwap.exchangeParamIndexes[swapExchangeIndex];
     const fallbackParam = exchangeParams[exchangeParamIndex].fallbackParam!;
 
     // fallback-block: substitute the fallback param at this hop and recompute
@@ -691,15 +803,17 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       priceRoute,
       fallbackExchangeParams,
       maybeWethCallData,
+      routes,
     );
     const fallbackEndState: GroupBranchEndState = {
       unwrapped: false,
       sentNative: false,
     };
-    const fallbackWrapMap: { [key: string]: boolean } = {};
+    const fallbackWrapMap: { [exchangeParamIndex: number]: boolean } = {};
     let fallbackBlock = this.buildSingleSwapExchangeCallData(
       priceRoute,
-      routeIndex,
+      routes,
+      sequence,
       swapIndex,
       swapExchangeIndex,
       fallbackExchangeParams,
@@ -762,7 +876,7 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       !exchangeParams[exchangeParamIndex].needWrapNative &&
       Boolean(fallbackParam.needWrapNative) &&
       !!maybeWethCallData?.deposit &&
-      !fallbackWrapMap[`${routeIndex}_${swapIndex}_${swapExchangeIndex}`]
+      !fallbackWrapMap[exchangeParamIndex]
     ) {
       const approveCallData =
         fallbackParam.approveData && !fallbackParam.skipApproval
@@ -789,8 +903,7 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     // end where the try block would — wrap raw ETH when the try ends in WETH,
     // unwrap a WETH-holding fallback (and send if the try would have)
     // otherwise; already-delivered ('sent') is terminal.
-    const isLastSwap =
-      swapIndex === priceRoute.bestRoute[routeIndex].swaps.length - 1;
+    const isLastSwap = this.isLastSwapOfPath(sequence, swapIndex);
     if (isETHAddress(swap.destToken) && isLastSwap) {
       const tryOutcome = this.ethDestOutcome(
         exchangeParams[exchangeParamIndex],
@@ -848,10 +961,9 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       ? Flag.DONT_INSERT_FROM_AMOUNT_DONT_CHECK_BALANCE_AFTER_SWAP // 0
       : this.buildVerticalBranchingFlag(
           priceRoute,
-          swap,
-          exchangeParams,
-          routeIndex,
+          sequence,
           swapIndex,
+          exchangeParams,
         );
 
     // Locate the dest token in the payload for the post-group balance check
@@ -896,25 +1008,25 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
 
   private buildSingleSwapExchangeCallData(
     priceRoute: OptimalRate,
-    routeIndex: number,
+    routes: EncodingRoute[],
+    sequence: SwapSequence,
     swapIndex: number,
     swapExchangeIndex: number,
     exchangeParams: DexExchangeBuildParam[],
-    flags: { approves: Flag[]; dexes: Flag[]; wrap: Flag },
-    addedWrapToSwapExchangeMap: { [key: string]: boolean },
+    flags: Flags,
+    addedWrapToSwapExchangeMap: { [exchangeParamIndex: number]: boolean },
     allowToAddWrap = true,
     prevBranchWasWrapped = false,
-    unwrapToSwapMap: { [key: string]: boolean },
+    unwrapToSwapMap: { [swapIndex: number]: boolean },
     maybeWethCallData?: DepositWithdrawReturn,
     addMultiSwapMetadata?: boolean,
     applyVerticalBranching?: boolean,
     endStateOut?: GroupBranchEndState,
   ): string {
-    const isSimpleSwap =
-      priceRoute.bestRoute.length === 1 &&
-      priceRoute.bestRoute[0].swaps.length === 1;
+    const isSimpleSwap = this.isSimpleSwap(priceRoute);
     let swapExchangeCallData = '';
-    const swap = priceRoute.bestRoute[routeIndex].swaps[swapIndex];
+    const encodingSwap = sequence.swaps[swapIndex];
+    const swap = encodingSwap.swap;
     const swapExchange = swap.swapExchanges[swapExchangeIndex];
     // What this unit appends for ETH-dest endings — a revertable group's
     // fallback block must end in the same state as its try block, so both
@@ -924,26 +1036,16 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       sentNative: false,
     };
 
-    let exchangeParamIndex = 0;
-    let tempExchangeParamIndex = 0;
-
-    priceRoute.bestRoute.map(route =>
-      route.swaps.map(curSwap => {
-        curSwap.swapExchanges.map(async se => {
-          if (Object.is(se, swapExchange)) {
-            exchangeParamIndex = tempExchangeParamIndex;
-          }
-          tempExchangeParamIndex++;
-        });
-      }),
-    );
-
+    const exchangeParamIndex =
+      encodingSwap.exchangeParamIndexes[swapExchangeIndex];
     const curExchangeParam = exchangeParams[exchangeParamIndex];
 
     const dexCallData = this.buildDexCallData({
       priceRoute,
-      routeIndex,
-      swapIndex,
+      routes,
+      swap: encodingSwap,
+      routeIndex: encodingSwap.routeIndex,
+      swapIndex: encodingSwap.swapIndex,
       swapExchangeIndex,
       exchangeParams,
       exchangeParamIndex,
@@ -980,9 +1082,7 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       swapExchangeCallData = hexConcat([swapExchangeCallData, depositCallData]);
     }
 
-    const isLastSwap =
-      swapIndex === priceRoute.bestRoute[routeIndex].swaps.length - 1;
-    const isLast = exchangeParamIndex === exchangeParams.length - 1;
+    const isLastSwap = this.isLastSwapOfPath(sequence, swapIndex);
 
     if (curExchangeParam.transferSrcTokenBeforeSwap) {
       const transferCallData = this.buildTransferCallData(
@@ -1036,14 +1136,9 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
         const isNotFirstSwap = swapIndex !== 0;
         let skipWrap = false;
         if (isNotFirstSwap) {
-          const prevSwap =
-            priceRoute.bestRoute[routeIndex].swaps[swapIndex - 1];
+          const prevSwap = sequence.swaps[swapIndex - 1];
           const anyDexOnSwapDoesntNeedWrapNative =
-            this.anyDexOnSwapDoesntNeedWrapNative(
-              priceRoute,
-              prevSwap,
-              exchangeParams,
-            );
+            this.anyDexOnSwapDoesntNeedWrapNative(prevSwap, exchangeParams);
           skipWrap = !anyDexOnSwapDoesntNeedWrapNative;
         }
 
@@ -1051,11 +1146,9 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
         if (
           maybeWethCallData &&
           maybeWethCallData.deposit &&
-          !this.doesRouteNeedsRootWrapEth(priceRoute, exchangeParams) &&
+          !this.doesRouteNeedsRootWrapEth(priceRoute, routes, exchangeParams) &&
           allowToAddWrap &&
-          !addedWrapToSwapExchangeMap[
-            `${routeIndex}_${swapIndex}_${swapExchangeIndex}`
-          ] &&
+          !addedWrapToSwapExchangeMap[exchangeParamIndex] &&
           !skipWrap
         ) {
           depositCallData = this.buildWrapEthCallData(
@@ -1063,9 +1156,7 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
             maybeWethCallData.deposit.calldata,
             Flag.SEND_ETH_EQUAL_TO_FROM_AMOUNT_DONT_CHECK_BALANCE_AFTER_SWAP, // 9
           );
-          addedWrapToSwapExchangeMap[
-            `${routeIndex}_${swapIndex}_${swapExchangeIndex}`
-          ] = true;
+          addedWrapToSwapExchangeMap[exchangeParamIndex] = true;
         }
 
         swapExchangeCallData = hexConcat([
@@ -1083,27 +1174,27 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
           (applyVerticalBranching &&
             isETHAddress(swap.destToken) &&
             this.anyDexOnSwapDoesntNeedWrapNative(
-              priceRoute,
-              swap,
+              encodingSwap,
               exchangeParams,
             )))
       ) {
         let withdrawCallData = '0x';
 
         const customWethAddress = curExchangeParam.wethAddress;
+        const nextSwap: EncodingSwap | undefined =
+          sequence.swaps[swapIndex + 1];
 
         const needUnwrapAll =
           isSimpleSwap ||
           (isLastSwap
-            ? !this.doesRouteNeedsRootUnwrapEth(priceRoute, exchangeParams)
-            : this.everyDexOnSwapNeedWrapNative(
+            ? !this.doesRouteNeedsRootUnwrapEth(
                 priceRoute,
-                priceRoute.bestRoute[routeIndex].swaps[swapIndex + 1],
+                routes,
                 exchangeParams,
-              ) ||
+              )
+            : this.everyDexOnSwapNeedWrapNative(nextSwap, exchangeParams) ||
               this.everyDexOnSwapDoesntNeedWrapNative(
-                priceRoute,
-                priceRoute.bestRoute[routeIndex].swaps[swapIndex + 1],
+                nextSwap,
                 exchangeParams,
               ));
 
@@ -1111,8 +1202,7 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
         const needUnwrap =
           needUnwrapAll &&
           this.isLastExchangeWithNeedWrapNative(
-            priceRoute,
-            swap,
+            encodingSwap,
             exchangeParams,
             exchangeParamIndex,
           );
@@ -1150,12 +1240,11 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       !curExchangeParam.needWrapNative &&
       !unwrapToSwapMap[swapIndex - 1]
     ) {
-      const prevSwap = priceRoute.bestRoute[routeIndex].swaps[swapIndex - 1];
+      const prevSwap: EncodingSwap | undefined = sequence.swaps[swapIndex - 1];
       let eachDexOnPrevSwapReturnsWeth: boolean = false;
 
       if (prevSwap && !prevBranchWasWrapped) {
         eachDexOnPrevSwapReturnsWeth = this.eachDexOnSwapNeedsWrapNative(
-          priceRoute,
           prevSwap,
           exchangeParams,
         );
@@ -1200,7 +1289,7 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       isETHAddress(swap.destToken) &&
       isLastSwap &&
       // don't need to send eth without unwrapping, handling unwrap and sendEth in the end of root branch
-      !this.doesRouteNeedsRootUnwrapEth(priceRoute, exchangeParams)
+      !this.doesRouteNeedsRootUnwrapEth(priceRoute, routes, exchangeParams)
     ) {
       endState.sentNative = true;
       const finalSpecialFlagCalldata = this.buildFinalSpecialFlagCalldata();
@@ -1233,20 +1322,18 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     ) {
       swapExchangeCallData = this.wrapInRevertableGroup(
         priceRoute,
-        routeIndex,
+        routes,
+        sequence,
         swapIndex,
         swapExchangeIndex,
         exchangeParams,
-        exchangeParamIndex,
         swapExchangeCallData,
         allowToAddWrap,
         prevBranchWasWrapped,
         !!addMultiSwapMetadata,
         // Whether the primary's wrap sits INSIDE the try block (rolls back with
         // it) or outside (root/shared — persists after a try revert).
-        !!addedWrapToSwapExchangeMap[
-          `${routeIndex}_${swapIndex}_${swapExchangeIndex}`
-        ],
+        !!addedWrapToSwapExchangeMap[exchangeParamIndex],
         endState,
         maybeWethCallData,
         applyVerticalBranching,
@@ -1255,15 +1342,12 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
 
     if (addMultiSwapMetadata) {
       return this.addMultiSwapMetadata(
-        priceRoute,
         exchangeParams,
         swapExchangeCallData,
         swapExchange.percent,
-        swap,
+        encodingSwap,
         exchangeParamIndex,
-        addedWrapToSwapExchangeMap[
-          `${routeIndex}_${swapIndex}_${swapExchangeIndex}`
-        ],
+        addedWrapToSwapExchangeMap[exchangeParamIndex],
         addedUnwrapForDexWithNoNeedWrapNative,
       );
     }
@@ -1299,262 +1383,109 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     return calldata;
   }
 
+  private getSwapExchangeParams(
+    encodingSwap: EncodingSwap,
+    exchangeParams: DexExchangeBuildParam[],
+  ): DexExchangeBuildParam[] {
+    return encodingSwap.exchangeParamIndexes.map(
+      index => exchangeParams[index],
+    );
+  }
+
   private eachDexOnSwapNeedsWrapNative(
-    priceRoute: OptimalRate,
-    swap: OptimalSwap,
+    encodingSwap: EncodingSwap,
     exchangeParams: DexExchangeBuildParam[],
   ): boolean {
-    return swap.swapExchanges.every(curSe => {
-      let index = 0;
-      let swapExchangeIndex = 0;
-      priceRoute.bestRoute.map(route => {
-        route.swaps.map(curSwap =>
-          curSwap.swapExchanges.map(async se => {
-            if (Object.is(se, curSe)) {
-              index = swapExchangeIndex;
-            }
-            swapExchangeIndex++;
-          }),
-        );
-      });
-
-      const curExchangeParam = exchangeParams[index];
-
-      return curExchangeParam.needWrapNative && !curExchangeParam.wethAddress;
-    });
+    return this.getSwapExchangeParams(encodingSwap, exchangeParams).every(
+      param => param.needWrapNative && !param.wethAddress,
+    );
   }
 
   private anyDexOnSwapNeedsWrapNative(
-    priceRoute: OptimalRate,
-    swap: OptimalSwap,
+    encodingSwap: EncodingSwap,
     exchangeParams: DexExchangeBuildParam[],
   ): boolean {
-    const res = swap.swapExchanges.map(curSe => {
-      let index = 0;
-      let swapExchangeIndex = 0;
-      priceRoute.bestRoute.map(route => {
-        route.swaps.map(curSwap => {
-          return curSwap.swapExchanges.map(async se => {
-            if (Object.is(se, curSe)) {
-              index = swapExchangeIndex;
-            }
-            swapExchangeIndex++;
-          });
-        });
-      });
-
-      const curExchangeParam = exchangeParams[index];
-
-      return curExchangeParam.needWrapNative && !curExchangeParam.wethAddress;
-    });
-
-    return res.includes(true);
+    return this.getSwapExchangeParams(encodingSwap, exchangeParams).some(
+      param => param.needWrapNative && !param.wethAddress,
+    );
   }
 
+  // Whether `exchangeParamIndex` is the last exchange of the swap that needs
+  // the native token wrapped.
   private isLastExchangeWithNeedWrapNative(
-    priceRoute: OptimalRate,
-    swap: OptimalSwap,
+    encodingSwap: EncodingSwap,
     exchangeParams: DexExchangeBuildParam[],
     exchangeParamIndex: number,
   ): boolean {
-    const currentSwapExchangeParamsIndexes: number[] = [];
+    const lastIndex = encodingSwap.exchangeParamIndexes
+      .filter(index => exchangeParams[index].needWrapNative === true)
+      .pop();
 
-    swap.swapExchanges.forEach(curSe => {
-      let index = 0;
-      let swapExchangeIndex = 0;
-      priceRoute.bestRoute.forEach(route => {
-        route.swaps.forEach(curSwap => {
-          return curSwap.swapExchanges.forEach(async se => {
-            if (Object.is(se, curSe)) {
-              index = swapExchangeIndex;
-            }
-            swapExchangeIndex++;
-          });
-        });
-      });
-
-      currentSwapExchangeParamsIndexes.push(index);
-    });
-
-    return (
-      exchangeParams.reduceRight(
-        (acc, exchangeParam, index) =>
-          exchangeParam.needWrapNative === true &&
-          currentSwapExchangeParamsIndexes.includes(index) &&
-          acc === -1
-            ? index
-            : acc,
-        -1,
-      ) === exchangeParamIndex
-    );
-  }
-
-  private getSwapExchangesWhichNeedWrapNative(
-    priceRoute: OptimalRate,
-    swap: OptimalSwap,
-    exchangeParams: DexExchangeBuildParam[],
-  ) {
-    return swap.swapExchanges.filter(curSe => {
-      let index = 0;
-      let swapExchangeIndex = 0;
-      priceRoute.bestRoute.map(route => {
-        route.swaps.map(curSwap => {
-          return curSwap.swapExchanges.map(async se => {
-            if (Object.is(se, curSe)) {
-              index = swapExchangeIndex;
-            }
-            swapExchangeIndex++;
-          });
-        });
-      });
-
-      const curExchangeParam = exchangeParams[index];
-
-      return curExchangeParam.needWrapNative && !curExchangeParam.wethAddress;
-    });
-  }
-
-  private getSwapExchangesWhichDontNeedWrapNative(
-    priceRoute: OptimalRate,
-    swap: OptimalSwap,
-    exchangeParams: DexExchangeBuildParam[],
-  ) {
-    return swap.swapExchanges.filter(curSe => {
-      let index = 0;
-      let swapExchangeIndex = 0;
-      priceRoute.bestRoute.map(route => {
-        route.swaps.map(curSwap => {
-          return curSwap.swapExchanges.map(async se => {
-            if (Object.is(se, curSe)) {
-              index = swapExchangeIndex;
-            }
-            swapExchangeIndex++;
-          });
-        });
-      });
-
-      const curExchangeParam = exchangeParams[index];
-
-      return !curExchangeParam.needWrapNative || curExchangeParam.wethAddress;
-    });
-  }
-
-  // Returns the index of the swap exchange in the exchangeParams array,
-  // which is flattened across all routes
-  private getGlobalSwapExchangeIndex(
-    priceRoute: OptimalRate,
-    targetSwapExchange: OptimalSwapExchange<any>,
-  ): number {
-    let index = 0;
-    let swapExchangeIndex = 0;
-    priceRoute.bestRoute.forEach(route =>
-      route.swaps.forEach(curSwap =>
-        curSwap.swapExchanges.forEach(se => {
-          if (Object.is(se, targetSwapExchange)) {
-            index = swapExchangeIndex;
-          }
-          swapExchangeIndex++;
-        }),
-      ),
-    );
-
-    return index;
+    return lastIndex === exchangeParamIndex;
   }
 
   private anyDexOnSwapDoesntNeedWrapNative(
-    priceRoute: OptimalRate,
-    swap: OptimalSwap,
+    encodingSwap: EncodingSwap,
     exchangeParams: DexExchangeBuildParam[],
   ): boolean {
-    return swap.swapExchanges
-      .map(curSe => {
-        const curExchangeParam =
-          exchangeParams[this.getGlobalSwapExchangeIndex(priceRoute, curSe)];
-
-        return !curExchangeParam.needWrapNative;
-      })
-      .includes(true);
+    return this.getSwapExchangeParams(encodingSwap, exchangeParams).some(
+      param => !param.needWrapNative,
+    );
   }
 
   private everyDexOnSwapNeedWrapNative(
-    priceRoute: OptimalRate,
-    swap: OptimalSwap,
+    encodingSwap: EncodingSwap | undefined,
     exchangeParams: DexExchangeBuildParam[],
   ): boolean {
-    if (!swap) {
+    if (!encodingSwap) {
       return false;
     }
 
-    return swap.swapExchanges
-      .map(curSe => {
-        const curExchangeParam =
-          exchangeParams[this.getGlobalSwapExchangeIndex(priceRoute, curSe)];
-
-        return curExchangeParam.needWrapNative;
-      })
-      .every(t => t === true);
+    return this.getSwapExchangeParams(encodingSwap, exchangeParams).every(
+      param => param.needWrapNative === true,
+    );
   }
 
   private everyDexOnSwapDoesntNeedWrapNative(
-    priceRoute: OptimalRate,
-    swap: OptimalSwap,
+    encodingSwap: EncodingSwap | undefined,
     exchangeParams: DexExchangeBuildParam[],
   ): boolean {
-    if (!swap) {
+    if (!encodingSwap) {
       return false;
     }
 
-    return swap.swapExchanges
-      .map(curSe => {
-        const curExchangeParam =
-          exchangeParams[this.getGlobalSwapExchangeIndex(priceRoute, curSe)];
-
-        return curExchangeParam.needWrapNative;
-      })
-      .every(t => t === false);
+    return this.getSwapExchangeParams(encodingSwap, exchangeParams).every(
+      param => param.needWrapNative === false,
+    );
   }
 
   private doesSwapNeedToApplyVerticalBranching(
     priceRoute: OptimalRate,
-    routeIndex: number,
     swap: OptimalSwap,
   ): boolean {
-    const isMegaSwap = priceRoute.bestRoute.length > 1;
-    const isMultiSwap =
-      !isMegaSwap && priceRoute.bestRoute[routeIndex].swaps.length > 1;
-
-    return (isMultiSwap || isMegaSwap) && swap.swapExchanges.length > 1;
+    return (
+      (this.isMultiSwap(priceRoute) || this.isMegaSwap(priceRoute)) &&
+      swap.swapExchanges.length > 1
+    );
   }
 
   private buildVerticalBranchingFlag(
     priceRoute: OptimalRate,
-    swap: OptimalSwap,
-    exchangeParams: DexExchangeBuildParam[],
-    routeIndex: number,
+    sequence: SwapSequence,
     swapIndex: number,
+    exchangeParams: DexExchangeBuildParam[],
   ): Flag {
     let flag = Flag.INSERT_FROM_AMOUNT_CHECK_SRC_TOKEN_BALANCE_AFTER_SWAP; // 11
 
-    const isLastSwap =
-      swapIndex === priceRoute.bestRoute[routeIndex].swaps.length - 1;
+    const encodingSwap = sequence.swaps[swapIndex];
+    const isLastSwap = this.isLastSwapOfPath(sequence, swapIndex);
 
     if (isLastSwap) {
       const isEthDest = isETHAddress(priceRoute.destToken);
-      const lastSwap =
-        priceRoute.bestRoute[routeIndex].swaps[
-          priceRoute.bestRoute[routeIndex].swaps.length - 1
-        ];
-      const lastSwapExchanges = lastSwap.swapExchanges;
-      const anyDexLastSwapNeedUnwrap = lastSwapExchanges
-        .map(curSe => {
-          const curExchangeParam =
-            exchangeParams[this.getGlobalSwapExchangeIndex(priceRoute, curSe)];
-
-          return (
-            curExchangeParam.needWrapNative && !curExchangeParam.wethAddress
-          );
-        })
-        .includes(true);
+      const anyDexLastSwapNeedUnwrap = this.anyDexOnSwapNeedsWrapNative(
+        encodingSwap,
+        exchangeParams,
+      );
 
       const noNeedUnwrap = isEthDest && !anyDexLastSwapNeedUnwrap;
 
@@ -1562,15 +1493,11 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
         flag = Flag.INSERT_FROM_AMOUNT_DONT_CHECK_BALANCE_AFTER_SWAP; // 3
       }
     } else {
-      const isEthDest = isETHAddress(swap.destToken);
+      const isEthDest = isETHAddress(encodingSwap.swap.destToken);
 
       if (isEthDest) {
         if (
-          this.anyDexOnSwapDoesntNeedWrapNative(
-            priceRoute,
-            swap,
-            exchangeParams,
-          )
+          this.anyDexOnSwapDoesntNeedWrapNative(encodingSwap, exchangeParams)
         ) {
           flag = Flag.INSERT_FROM_AMOUNT_CHECK_ETH_BALANCE_AFTER_SWAP; // 7
         }
@@ -1585,32 +1512,31 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
   ): string {
     const {
       priceRoute,
+      routes,
+      sequence,
       exchangeParams,
-      routeIndex,
       swapIndex,
       flags,
       maybeWethCallData,
-      wrapToSwapMap,
-      unwrapToSwapMap,
-      wrapToSwapExchangeMap,
-      swap,
+      state,
     } = params;
-    const isLastSwap =
-      swapIndex === priceRoute.bestRoute[routeIndex].swaps.length - 1;
-    const isMegaSwap = priceRoute.bestRoute.length > 1;
-    const isMultiSwap =
-      !isMegaSwap && priceRoute.bestRoute[routeIndex].swaps.length > 1;
+    const { wrapToSwapMap, unwrapToSwapMap, wrapToSwapExchangeMap } = state;
+
+    const encodingSwap = sequence.swaps[swapIndex];
+    const swap = encodingSwap.swap;
+    const isLastSwap = this.isLastSwapOfPath(sequence, swapIndex);
+    const isMegaSwap = this.isMegaSwap(priceRoute);
+    const isMultiSwap = this.isMultiSwap(priceRoute);
 
     const { swapExchanges } = swap;
 
     const applyVerticalBranching = this.doesSwapNeedToApplyVerticalBranching(
       priceRoute,
-      routeIndex,
       swap,
     );
 
     const anyDexOnSwapDoesntNeedWrapNative =
-      this.anyDexOnSwapDoesntNeedWrapNative(priceRoute, swap, exchangeParams);
+      this.anyDexOnSwapDoesntNeedWrapNative(encodingSwap, exchangeParams);
 
     const needToAppendWrapCallData =
       isETHAddress(swap.destToken) &&
@@ -1624,7 +1550,8 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
           acc,
           this.buildSingleSwapExchangeCallData(
             priceRoute,
-            routeIndex,
+            routes,
+            sequence,
             swapIndex,
             swapExchangeIndex,
             exchangeParams,
@@ -1654,17 +1581,15 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
 
     if (applyVerticalBranching) {
       const vertBranchingCallData = this.buildVerticalBranchingCallData(
-        priceRoute,
-        routeIndex,
+        routes,
         exchangeParams,
-        swap,
+        encodingSwap,
         swapCallData,
         this.buildVerticalBranchingFlag(
           priceRoute,
-          swap,
-          exchangeParams,
-          routeIndex,
+          sequence,
           swapIndex,
+          exchangeParams,
         ),
       );
 
@@ -1682,63 +1607,127 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       : swapCallData;
   }
 
-  protected buildSingleRouteCallData(
+  private buildSequenceCallData(
     priceRoute: OptimalRate,
+    routes: EncodingRoute[],
+    sequence: SwapSequence,
     exchangeParams: DexExchangeBuildParam[],
-    route: OptimalRoute,
-    routeIndex: number,
-    flags: { approves: Flag[]; dexes: Flag[]; wrap: Flag },
+    flags: Flags,
     sender: string,
+    state: SequenceState,
     maybeWethCallData?: DepositWithdrawReturn,
   ): string {
-    const isMegaSwap = priceRoute.bestRoute.length > 1;
-
-    const { swaps } = route;
-
-    const appendedWrapToSwapExchangeMap = {};
-    const addedWrapToSwapMap = {};
-    const unwrapToSwapMap = {};
-    const callData = swaps.reduce<string>(
-      (swapAcc, swap, swapIndex) =>
+    return sequence.swaps.reduce<string>(
+      (swapAcc, _swap, swapIndex) =>
         hexConcat([
           swapAcc,
           this.buildSingleSwapCallData({
             priceRoute,
+            routes,
+            sequence,
             exchangeParams,
-            routeIndex,
             swapIndex,
             flags,
             sender,
-            wrapToSwapExchangeMap: appendedWrapToSwapExchangeMap,
-            wrapToSwapMap: addedWrapToSwapMap,
-            unwrapToSwapMap,
+            state,
             maybeWethCallData,
-            swap,
             index: 0,
           }),
         ]),
       '0x',
     );
+  }
 
-    const routeDoesntNeedToAddMultiSwapMetadata =
-      route.swaps.length === 1 &&
-      route.swaps[0].swapExchanges.length !== 1 &&
-      !this.doesSwapNeedToApplyVerticalBranching(
-        priceRoute,
-        routeIndex,
-        route.swaps[0],
-      );
+  protected buildSingleRouteCallData(
+    priceRoute: OptimalRate,
+    routes: EncodingRoute[],
+    exchangeParams: DexExchangeBuildParam[],
+    route: EncodingRoute,
+    flags: Flags,
+    sender: string,
+    maybeWethCallData?: DepositWithdrawReturn,
+  ): string {
+    const isMegaSwap = this.isMegaSwap(priceRoute);
 
-    if (isMegaSwap && !routeDoesntNeedToAddMultiSwapMetadata) {
+    let wrapWasAddedInRoute = false;
+
+    const callData = route.segments.reduce<string>(
+      (segmentAcc, segment, segmentIndex) => {
+        if (segment.type === 'sequence') {
+          const state = newSequenceState();
+          const sequenceCallData = this.buildSequenceCallData(
+            priceRoute,
+            routes,
+            segment.sequence,
+            exchangeParams,
+            flags,
+            sender,
+            state,
+            maybeWethCallData,
+          );
+          wrapWasAddedInRoute = wrapWasAddedInRoute || wrapWasAdded(state);
+
+          return hexConcat([segmentAcc, sequenceCallData]);
+        }
+
+        const branchesCallData = segment.branches.reduce<string>(
+          (branchAcc, branch) => {
+            const state = newSequenceState();
+            const branchCallData = this.buildSequenceCallData(
+              priceRoute,
+              routes,
+              branch.sequence,
+              exchangeParams,
+              flags,
+              sender,
+              state,
+              maybeWethCallData,
+            );
+            wrapWasAddedInRoute = wrapWasAddedInRoute || wrapWasAdded(state);
+
+            return hexConcat([
+              branchAcc,
+              this.addMultiSwapMetadata(
+                exchangeParams,
+                branchCallData,
+                branch.percent,
+                branch.sequence.swaps[0],
+                NOT_EXISTING_EXCHANGE_PARAM_INDEX,
+                wrapWasAdded(state),
+              ),
+            ]);
+          },
+          '0x',
+        );
+
+        // every branch ends in the same token
+        const [{ sequence: firstBranch }] = segment.branches;
+        const forkDestToken =
+          firstBranch.swaps[firstBranch.swaps.length - 1].swap.destToken;
+        const isLastSegment = segmentIndex === route.segments.length - 1;
+
+        return hexConcat([
+          segmentAcc,
+          this.buildForkCallData(
+            forkDestToken,
+            branchesCallData,
+            isLastSegment
+              ? Flag.INSERT_FROM_AMOUNT_DONT_CHECK_BALANCE_AFTER_SWAP // 3
+              : Flag.INSERT_FROM_AMOUNT_CHECK_SRC_TOKEN_BALANCE_AFTER_SWAP, // 11
+          ),
+        ]);
+      },
+      '0x',
+    );
+
+    if (isMegaSwap) {
       return this.addMultiSwapMetadata(
-        priceRoute,
         exchangeParams,
         callData,
         route.percent,
-        route.swaps[0],
+        getFirstSwaps(route)[0],
         NOT_EXISTING_EXCHANGE_PARAM_INDEX,
-        Object.values(addedWrapToSwapMap).includes(true) ||
-          Object.values(appendedWrapToSwapExchangeMap).includes(true),
+        wrapWasAddedInRoute,
       );
     }
 
@@ -1747,46 +1736,34 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
 
   private doesRouteNeedsRootWrapEth(
     priceRoute: OptimalRate,
+    routes: EncodingRoute[],
     exchangeParams: DexExchangeBuildParam[],
   ): boolean {
     if (!isETHAddress(priceRoute.srcToken)) {
       return false;
     }
 
-    const res = priceRoute.bestRoute.every((route, routeIndex) => {
-      const firstSwap = route.swaps[0];
-      const eachDexOnSwapNeedsWrapNative = this.eachDexOnSwapNeedsWrapNative(
-        priceRoute,
-        firstSwap,
-        exchangeParams,
+    return routes
+      .flatMap(getFirstSwaps)
+      .every(firstSwap =>
+        this.eachDexOnSwapNeedsWrapNative(firstSwap, exchangeParams),
       );
-
-      return eachDexOnSwapNeedsWrapNative;
-    });
-
-    return res;
   }
 
   private doesRouteNeedsRootUnwrapEth(
     priceRoute: OptimalRate,
+    routes: EncodingRoute[],
     exchangeParams: DexExchangeParamWithBooleanNeedWrapNative[],
   ): boolean {
     if (!isETHAddress(priceRoute.destToken)) {
       return false;
     }
 
-    const res = priceRoute.bestRoute.some((route, routeIndex) => {
-      const lastSwap = route.swaps[route.swaps.length - 1];
-      const anyDexOnSwapNeedsWrapNative = this.anyDexOnSwapNeedsWrapNative(
-        priceRoute,
-        lastSwap,
-        exchangeParams,
+    return routes
+      .flatMap(getLastSwaps)
+      .some(lastSwap =>
+        this.anyDexOnSwapNeedsWrapNative(lastSwap, exchangeParams),
       );
-
-      return anyDexOnSwapNeedsWrapNative;
-    });
-
-    return res;
   }
 
   public getAddress(): string {
@@ -1799,8 +1776,10 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     sender: string,
     maybeWethCallData?: DepositWithdrawReturn,
   ): string {
-    const isMegaSwap = priceRoute.bestRoute.length > 1;
-    const isMultiSwap = !isMegaSwap && priceRoute.bestRoute[0].swaps.length > 1;
+    const routes = buildEncodingRoutes(priceRoute);
+
+    const isMegaSwap = this.isMegaSwap(priceRoute);
+    const isMultiSwap = this.isMultiSwap(priceRoute);
 
     const needWrapEth =
       maybeWethCallData?.deposit && isETHAddress(priceRoute.srcToken);
@@ -1809,10 +1788,12 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     const needSendNativeEth = isETHAddress(priceRoute.destToken);
     const routeNeedsRootWrapEth = this.doesRouteNeedsRootWrapEth(
       priceRoute,
+      routes,
       exchangeParams,
     );
     const routeNeedsRootUnwrapEth = this.doesRouteNeedsRootUnwrapEth(
       priceRoute,
+      routes,
       exchangeParams,
     );
 
@@ -1820,17 +1801,18 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
       priceRoute,
       exchangeParams,
       maybeWethCallData,
+      routes,
     );
 
-    let swapsCalldata = priceRoute.bestRoute.reduce<string>(
-      (routeAcc, route, routeIndex) =>
+    let swapsCalldata = routes.reduce<string>(
+      (routeAcc, route) =>
         hexConcat([
           routeAcc,
           this.buildSingleRouteCallData(
             priceRoute,
+            routes,
             exchangeParams,
             route,
-            routeIndex,
             flags,
             sender,
             maybeWethCallData,
@@ -1840,13 +1822,11 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
     );
 
     if (isMegaSwap && (needWrapEth || needUnwrapEth)) {
-      const lastPriceRoute =
-        priceRoute.bestRoute[priceRoute.bestRoute.length - 1];
+      const lastSwaps = routes.flatMap(getLastSwaps);
       swapsCalldata = this.buildVerticalBranchingCallData(
-        priceRoute,
-        priceRoute.bestRoute.length - 1,
+        routes,
         exchangeParams,
-        lastPriceRoute.swaps[lastPriceRoute.swaps.length - 1],
+        lastSwaps[lastSwaps.length - 1],
         swapsCalldata,
         needWrapEth
           ? Flag.DONT_INSERT_FROM_AMOUNT_DONT_CHECK_BALANCE_AFTER_SWAP // 0
@@ -1914,11 +1894,10 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
 
     if (((needWrapEth || needUnwrapEth) && isMegaSwap) || isMultiSwap) {
       swapsCalldata = this.addMultiSwapMetadata(
-        priceRoute,
         exchangeParams,
         swapsCalldata,
         SWAP_EXCHANGE_100_PERCENTAGE,
-        priceRoute.bestRoute[0].swaps[0],
+        getFirstSwaps(routes[0])[0],
         NOT_EXISTING_EXCHANGE_PARAM_INDEX,
         false,
       );
