@@ -1,0 +1,18 @@
+{
+  "eth-multi-route-first-and-2-single/uniform": "0x2f9bed0b714aad923e061a3de7e761efc1269ea619ebc8301c28135a28649c1a:7776",
+  "eth-multi-route-first-and-2-single/mixed": "0xe93448a783f2d8e46f473af518a1e41ce7f8cbddfe51bc9482165eb41265fab5:6944",
+  "multi-route-eth-first-and-1-single/uniform": "0xd574cee2ece74a626bcb138f9a6ed9c7b425087094a37edd4b5a1e60a6781212:7332",
+  "multi-route-eth-first-and-1-single/mixed": "0x97f306b8b2203764b2da45e0b660ce8bf9c51091b1764ee20274e9acf382f876:6500",
+  "multi-route-eth-first-and-1-single-test/uniform": "0x95a3e4f6400c08639670df27ec39b739d4408cf81101aedd92a7e32d4d264ea7:2572",
+  "multi-route-eth-first-and-1-single-test/mixed": "0xd0daf4bc2ee83c5d09439c5a7e8cae3da7adde0112393c9b967f7802a3013088:2380",
+  "multi-route-first-and-2-single/uniform": "0x4d925cd0c50e406f76fc8fa4847d52d236cc309c9509a010a88cd78c37ebc5ba:14756",
+  "multi-route-first-and-2-single/mixed": "0x324fd664dba95d83e0e7d129ff736170cd4d8843fdf555db833e8a5cb6018bb1:12964",
+  "multi-route-last-and-1-single/uniform": "0x90e2abeea15f291b4c3228065cb7e0a2f17efbb52e0b2413cfd8a3c7eaa53edc:4824",
+  "multi-route-last-and-1-single/mixed": "0x2c35dfb9d6e50725ef55e85257055928f8de0fcf57cf026d494a57cabfeeb294:4184",
+  "multi-route-last-and-2-single/uniform": "0xb85a15d1da3c9b2f74df4e8c37ba5eba40f2a3b257cd4df495b151eba43e65fa:15568",
+  "multi-route-last-and-2-single/mixed": "0xb53115191f39b7b0c4848ef1dce6f1585113a861f200374fa0dfff13538d6aca:13392",
+  "multi-route-merged-first/uniform": "0x5b83eeb913bd56cdffe1c52e16102722f548b32b7b209c9cbd3d8a1969dbba6e:13244",
+  "multi-route-merged-first/mixed": "0x2dd00005876938612e8c2cfe4d9f3ef83c645821e3088e83ff4b6221acc28676:11580",
+  "multi-route-merged-last/uniform": "0x9feeba2e891be3bc03d532e543ac0230adae402f61febea5173dece1d9c7538d:16336",
+  "multi-route-merged-last/mixed": "0x1e33c757ac7c61752314e716fb01cca4c119b74d889136961bdb85d2d498b54b:13520"
+}
