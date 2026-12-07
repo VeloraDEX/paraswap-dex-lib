@@ -28,6 +28,7 @@ const poolOnChain: Record<
       network: number,
       contractInterface: Interface,
       address: string,
+      dexKey?: string,
     ) => callData[];
     decode: (
       contractInterface: Interface,
@@ -43,41 +44,43 @@ const poolOnChain: Record<
       network: number,
       contractInterface: Interface,
       address: string,
+      dexKey: string = 'BalancerV3',
     ): callData[] => {
+      const vaultAddress = BalancerV3Config[dexKey][network].vaultAddress;
       return [
         {
-          target: BalancerV3Config.BalancerV3[network].vaultAddress,
+          target: vaultAddress,
           callData: contractInterface.encodeFunctionData('getPoolTokenRates', [
             address,
           ]),
         },
         {
-          target: BalancerV3Config.BalancerV3[network].vaultAddress,
+          target: vaultAddress,
           callData: contractInterface.encodeFunctionData(
             'getCurrentLiveBalances',
             [address],
           ),
         },
         {
-          target: BalancerV3Config.BalancerV3[network].vaultAddress,
+          target: vaultAddress,
           callData: contractInterface.encodeFunctionData('getPoolConfig', [
             address,
           ]),
         },
         {
-          target: BalancerV3Config.BalancerV3[network].vaultAddress,
+          target: vaultAddress,
           callData: contractInterface.encodeFunctionData('totalSupply', [
             address,
           ]),
         },
         {
-          target: BalancerV3Config.BalancerV3[network].vaultAddress,
+          target: vaultAddress,
           callData: contractInterface.encodeFunctionData('isPoolPaused', [
             address,
           ]),
         },
         {
-          target: BalancerV3Config.BalancerV3[network].vaultAddress,
+          target: vaultAddress,
           callData: contractInterface.encodeFunctionData('getHooksConfig', [
             address,
           ]),
@@ -560,18 +563,24 @@ export async function getOnChainState(
   },
   blockNumber?: number,
   logger?: Logger,
+  dexKey: string = 'BalancerV3',
 ): Promise<PoolStateMap> {
   const erc4626MultiCallData = getErc4626MultiCallData(
     interfaces['ERC4626'],
     immutablePoolStateMap,
-    BalancerV3Config.BalancerV3[network].vaultAddress,
+    BalancerV3Config[dexKey][network].vaultAddress,
   );
 
   // query pool specific onchain data, e.g. totalSupply, etc
   const poolsMultiCallData = Object.entries(immutablePoolStateMap)
     .map(([address, pool]) => {
       return [
-        ...poolOnChain['COMMON'].encode(network, interfaces['VAULT'], address),
+        ...poolOnChain['COMMON'].encode(
+          network,
+          interfaces['VAULT'],
+          address,
+          dexKey,
+        ),
         ...poolOnChain[pool.poolType].encode(
           network,
           interfaces[pool.poolType],

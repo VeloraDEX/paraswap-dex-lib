@@ -3,6 +3,7 @@ import { Address } from '../../types';
 import { HookConfig } from './hooks/balancer-hook-event-subscriber';
 import { QauntAMMPoolState } from './quantAMMPool';
 import { ReClammPoolState } from './reClammPool';
+import type { SUPPORTED_POOLS } from './config';
 
 // Interface for multicall data
 export interface callData {
@@ -94,6 +95,8 @@ export type BalancerV3Data = {
 };
 
 export type DexParams = {
+  // Optional API endpoint override (defaults to Balancer V3 API)
+  apiUrl?: string;
   // Used to map network > API Name, e.g. 11155111>SEPOLIA
   apiNetworkName: string;
   vaultAddress: string;
@@ -101,6 +104,8 @@ export type DexParams = {
   // https://github.com/balancer/balancer-v3-monorepo/blob/main/pkg/interfaces/contracts/vault/IRouter.sol
   balancerRouterAddress: string;
   balancerBatchRouterAddress: string;
+  // Optional subset of pool types supported by this fork's API
+  supportedPools?: SUPPORTED_POOLS[];
   hooks?: HookConfig[];
   quantAmmUpdateWeightRunnerAddress?: string;
 };
