@@ -41,6 +41,52 @@ export const PoolsToPreload: DexConfigMap<
 };
 
 export const UniswapV3Config: DexConfigMap<DexParams> = {
+  OwlSwapV3: {
+    [Network.BSC]: {
+      factory: '0x8d33DA172e5A27C9661286Ef1c9740de87Aa2F7B',
+      quoter: '0xaFe65f5C73649Ecc9868Db691A2222776c9e0d51',
+      router: '0xd9271E8100B7962557703D9a1Fb1314C8BDcD004',
+      supportedFees: [10000n, 3000n, 2500n, 500n, 100n],
+      stateMulticall: '0x593F39A4Ba26A9c8ed2128ac95D109E8e403C485',
+      uniswapMulticall: '0x963Df249eD09c358A4819E39d9Cd5736c3087184',
+      chunksCount: 10,
+      initRetryFrequency: 10,
+      initHash: `0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54`,
+    },
+    [Network.OPTIMISM]: {
+      factory: '0xe243794F0B40C9C98713be5a07F2eEbA61964fCc',
+      quoter: '0xC0e9076544151c80C7317222e03B7077689E21d2',
+      router: '0x0d6E48A087Ef306981e951956A8dF8BC95457bac',
+      supportedFees: [10000n, 3000n, 2500n, 500n, 100n],
+      stateMulticall: '0x4FF0dEC5f9a763Aa1E5C2a962aa6f4eDFeE4f9eA',
+      uniswapMulticall: '0x1F98415757620B543A52E61c46B32eB19261F984',
+      chunksCount: 10,
+      initRetryFrequency: 10,
+      initHash: `0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54`,
+    },
+    [Network.POLYGON]: {
+      factory: '0xe243794F0B40C9C98713be5a07F2eEbA61964fCc',
+      quoter: '0xC0e9076544151c80C7317222e03B7077689E21d2',
+      router: '0x0d6E48A087Ef306981e951956A8dF8BC95457bac',
+      supportedFees: [10000n, 3000n, 2500n, 500n, 100n],
+      stateMulticall: '0x6Dc993Fe1e945A640576B4Dca81281d8e998DF71',
+      uniswapMulticall: '0x1F98415757620B543A52E61c46B32eB19261F984',
+      chunksCount: 10,
+      initRetryFrequency: 10,
+      initHash: `0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54`,
+    },
+    [Network.AVALANCHE]: {
+      factory: '0xa03242Dd1e91f54A2104fC6F7D6e6745A9553503',
+      quoter: '0xBb4CE4527F6eEbccf7C483bd2798319b704307fd',
+      router: '0xac4fedf77235F29d624cC1499f0374c51EC52DE4',
+      supportedFees: [10000n, 3000n, 2500n, 500n, 100n],
+      stateMulticall: '0x30F6B9b6485ff0B67E881f5ac80D3F1c70A4B23d',
+      uniswapMulticall: '0x0139141Cd4Ee88dF3Cdb65881D411bAE271Ef0C2',
+      chunksCount: 10,
+      initRetryFrequency: 10,
+      initHash: `0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54`,
+    },
+  },
   UniswapV3: {
     [Network.MAINNET]: {
       factory: '0x1F98431c8aD98523631AE4a59f267346ea31F984',
