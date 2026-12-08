@@ -3,7 +3,6 @@ import fs from 'fs';
 import path from 'path';
 import { OptimalRate } from '@paraswap/core';
 import { NULL_ADDRESS } from '../../src/constants';
-import { Executor02BytecodeBuilder } from '../../src/executor/Executor02BytecodeBuilder';
 import {
   buildEncodingRoutes,
   getEncodingLeaves,
@@ -13,10 +12,10 @@ import { DexExchangeBuildParam } from '../../src/types';
 import {
   buildSyntheticInputs,
   checkGolden,
+  createEncoder,
   digest,
   encodeCase,
   FallbackMode,
-  offlineDexHelper,
 } from './encoding-test-utils';
 import { SyntheticVariant } from './multi-route-synthetic';
 
@@ -34,13 +33,14 @@ const loadFixture = (name: string) => {
     fs.readFileSync(path.join(MULTI_ROUTE_DIR, `${name}.json`), 'utf-8'),
   ).priceRoute;
 
-  const dexHelper = offlineDexHelper(priceRoute.network);
+  const encoder = createEncoder(priceRoute.network);
   const leaves = getEncodingLeaves(buildEncodingRoutes(priceRoute));
 
   return {
     priceRoute,
     leaves,
-    builder: new Executor02BytecodeBuilder(dexHelper),
+    encoder,
+    builder: encoder.builder,
     inputs: (variant: SyntheticVariant, fallbackMode: FallbackMode) =>
       buildSyntheticInputs(
         leaves.map(({ swap, swapExchange }) => ({
@@ -49,7 +49,7 @@ const loadFixture = (name: string) => {
         })),
         variant,
         fallbackMode,
-        dexHelper.config.data.wrappedNativeTokenAddress,
+        encoder.dexHelper.config.data.wrappedNativeTokenAddress,
       ),
   };
 };
@@ -58,7 +58,7 @@ const encodeAll = (fallbackMode: FallbackMode): Record<string, string> => {
   const actual: Record<string, string> = {};
 
   for (const name of fixtureNames) {
-    const { priceRoute, builder, inputs } = loadFixture(name);
+    const { priceRoute, encoder, inputs } = loadFixture(name);
 
     for (const variant of VARIANTS) {
       const { exchangeParams, maybeWethCallData } = inputs(
@@ -67,7 +67,7 @@ const encodeAll = (fallbackMode: FallbackMode): Record<string, string> => {
       );
 
       actual[`${name}/${variant}`] = encodeCase(
-        builder,
+        encoder,
         `${name}/${variant}`,
         priceRoute,
         exchangeParams,

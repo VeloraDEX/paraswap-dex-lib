@@ -3,17 +3,16 @@ import fs from 'fs';
 import path from 'path';
 import { OptimalRate } from '@paraswap/core';
 import { Network, NULL_ADDRESS } from '../../src/constants';
-import { Executor02BytecodeBuilder } from '../../src/executor/Executor02BytecodeBuilder';
 import { DepositWithdrawReturn } from '../../src/dex/weth/types';
 import { DexExchangeBuildParam } from '../../src/types';
 import {
   bestRouteLeaves,
   buildSyntheticInputs,
   checkGolden,
+  createEncoder,
   digest,
   encodeCase,
   FallbackMode,
-  offlineDexHelper,
 } from './encoding-test-utils';
 import { SyntheticVariant } from './multi-route-synthetic';
 
@@ -74,9 +73,7 @@ describe('Executor02 encoding matrix (routes without merged swaps)', () => {
 
     // A. Real exchange params from the executor02 fixtures, plain and with a
     // fallback attached to each exchange in turn.
-    const mainnetBuilder = new Executor02BytecodeBuilder(
-      offlineDexHelper(Network.MAINNET),
-    );
+    const mainnetEncoder = createEncoder(Network.MAINNET);
 
     const fixtureNames = fs
       .readdirSync(path.join(FIXTURES_DIR, 'routes'))
@@ -97,7 +94,7 @@ describe('Executor02 encoding matrix (routes without merged swaps)', () => {
         : undefined;
 
       actual[`fixture/${name}/plain`] = encodeCase(
-        mainnetBuilder,
+        mainnetEncoder,
         `fixture/${name}/plain`,
         priceRoute,
         params,
@@ -132,7 +129,7 @@ describe('Executor02 encoding matrix (routes without merged swaps)', () => {
 
           const caseName = `fixture/${name}/fallback-${index}-${shape}`;
           actual[caseName] = encodeCase(
-            mainnetBuilder,
+            mainnetEncoder,
             caseName,
             priceRoute,
             withFallback,
@@ -171,9 +168,8 @@ describe('Executor02 encoding matrix (routes without merged swaps)', () => {
     ];
 
     for (const { name, priceRoute, fallbackModes } of syntheticCases) {
-      const dexHelper = offlineDexHelper(priceRoute.network);
-      const builder = new Executor02BytecodeBuilder(dexHelper);
-      const weth = dexHelper.config.data.wrappedNativeTokenAddress;
+      const encoder = createEncoder(priceRoute.network);
+      const weth = encoder.dexHelper.config.data.wrappedNativeTokenAddress;
 
       for (const variant of VARIANTS) {
         for (const fallbackMode of fallbackModes) {
@@ -186,7 +182,7 @@ describe('Executor02 encoding matrix (routes without merged swaps)', () => {
 
           const caseName = `${name}/${variant}/fallback-${fallbackMode}`;
           actual[caseName] = encodeCase(
-            builder,
+            encoder,
             caseName,
             priceRoute,
             exchangeParams,
