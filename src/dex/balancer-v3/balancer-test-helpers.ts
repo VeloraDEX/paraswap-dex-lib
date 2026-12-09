@@ -45,7 +45,7 @@ async function querySinglePathPrices(
 ) {
   const balancerRouter = new Interface(balancerRouterAbi);
   const readerCallData = getQuerySwapSingleTokenCalldata(
-    BalancerV3Config.BalancerV3[network].balancerRouterAddress,
+    BalancerV3Config[balancerV3.dexKey][network].balancerRouterAddress,
     balancerRouter,
     amounts,
     price.data.steps[0],
@@ -77,7 +77,7 @@ async function querySinglePathPrices(
   return expectedPrices;
 }
 
-async function queryMultiPathPrices(
+export async function queryMultiPathPrices(
   network: number,
   side: SwapSide,
   balancerV3: BalancerV3,
@@ -87,7 +87,7 @@ async function queryMultiPathPrices(
 ) {
   const balancerBatchRouter = new Interface(balancerBatchRouterAbi);
   const readerCallData = getQuerySwapMultiTokenCalldata(
-    BalancerV3Config.BalancerV3[network].balancerBatchRouterAddress,
+    BalancerV3Config[balancerV3.dexKey][network].balancerBatchRouterAddress,
     balancerBatchRouter,
     amounts,
     price.data.steps,

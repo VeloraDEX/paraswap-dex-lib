@@ -72,7 +72,7 @@ export class BalancerEventHook extends StatefulEventSubscriber<HookStateMap> {
     super(parentName, 'Balancer_Hooks', dexHelper, logger);
 
     // Load supported hooks from config file
-    this.hooksConfigMap = loadHooksConfig(network);
+    this.hooksConfigMap = loadHooksConfig(network, parentName);
 
     // Add each hook ABI here
     this.interfaces = [
@@ -179,6 +179,8 @@ export class BalancerEventHook extends StatefulEventSubscriber<HookStateMap> {
   }
 
   async updateHookState() {
+    if (Object.keys(this.hooksConfigMap).length === 0) return;
+
     // Not all hooks need updated, only ones with settings/state that can't be handled by events
     const blockNumber = this.dexHelper.blockManager.getLatestBlockNumber();
     const currentState =

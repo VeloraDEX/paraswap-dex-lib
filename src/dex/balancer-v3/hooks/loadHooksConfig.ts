@@ -1,8 +1,11 @@
 import { BalancerV3Config } from './../config';
 import { HooksConfigMap, HookConfig } from './balancer-hook-event-subscriber';
 
-export function loadHooksConfig(network: number): HooksConfigMap {
-  const hooks = BalancerV3Config.BalancerV3[network].hooks;
+export function loadHooksConfig(
+  network: number,
+  dexKey: string = 'BalancerV3',
+): HooksConfigMap {
+  const hooks = BalancerV3Config[dexKey][network].hooks;
 
   if (!hooks) return {};
 

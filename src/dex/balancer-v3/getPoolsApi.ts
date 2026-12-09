@@ -52,9 +52,10 @@ function createQuery(
   poolTypes: SUPPORTED_POOLS[],
   hooks: string,
   timestamp?: number,
+  dexKey: string = 'BalancerV3',
 ): string {
   const poolTypesString = poolTypes.map(type => `${type}`).join(', ');
-  const networkString = BalancerV3Config.BalancerV3[networkId].apiNetworkName;
+  const networkString = BalancerV3Config[dexKey][networkId].apiNetworkName;
 
   // Build the where clause conditionally
   const whereClause = {
@@ -62,7 +63,7 @@ function createQuery(
     protocolVersionIn: 3,
     poolTypeIn: `[${poolTypesString}]`,
     ...(timestamp && { createTime: `{lt: ${timestamp}}` }),
-    includeHooks: `[${hooks}]`,
+    ...(hooks && { includeHooks: `[${hooks}]` }),
   };
 
   // Convert where clause to string, filtering out undefined values
@@ -224,15 +225,21 @@ export async function fetchApiPools(
   network: number,
   hooksConfigMap: HooksConfigMap,
   timestamp?: number,
+  dexKey: string = 'BalancerV3',
 ): Promise<ApiPool[]> {
+  const config = BalancerV3Config[dexKey][network];
+  const supportedPools =
+    config.supportedPools ?? Object.values(SUPPORTED_POOLS);
+  const includeReClamm = supportedPools.includes(SUPPORTED_POOLS.RECLAMM);
   const query = createQuery(
     network,
-    Object.values(SUPPORTED_POOLS),
-    getUniqueHookNames(hooksConfigMap),
+    supportedPools,
+    getUniqueHookNames(hooksConfigMap, includeReClamm),
     timestamp,
+    dexKey,
   );
   const response = await axios.post<QueryResponse>(
-    apiUrl,
+    config.apiUrl ?? apiUrl,
     {
       query,
     },
@@ -246,7 +253,7 @@ export async function fetchApiPools(
 
   if (response.data?.errors?.length) {
     throw new Error(
-      `Balancer API returned errors for network ${network}: ${JSON.stringify(
+      `${dexKey} API returned errors for network ${network}: ${JSON.stringify(
         response.data.errors,
       )}`,
     );
@@ -254,7 +261,7 @@ export async function fetchApiPools(
 
   const pools = response.data?.data?.aggregatorPools;
   if (!pools?.length) {
-    throw new Error(`Balancer API returned no pools for network ${network}`);
+    throw new Error(`${dexKey} API returned no pools for network ${network}`);
   }
   return pools;
 }
@@ -263,8 +270,9 @@ export function parseApiPools(
   network: number,
   pools: ApiPool[],
   hooksConfigMap: HooksConfigMap,
+  dexKey: string = 'BalancerV3',
 ): ImmutablePoolStateMap {
-  const disabled = disabledPoolIds.BalancerV3[network] ?? [];
+  const disabled = disabledPoolIds[dexKey]?.[network] ?? [];
   return toImmutablePoolStateMap(
     pools.filter(
       pool =>
@@ -280,7 +288,8 @@ export async function getPoolsApi(
   network: number,
   hooksConfigMap: HooksConfigMap,
   timestamp?: number,
+  dexKey: string = 'BalancerV3',
 ): Promise<ImmutablePoolStateMap> {
-  const pools = await fetchApiPools(network, hooksConfigMap, timestamp);
-  return parseApiPools(network, pools, hooksConfigMap);
+  const pools = await fetchApiPools(network, hooksConfigMap, timestamp, dexKey);
+  return parseApiPools(network, pools, hooksConfigMap, dexKey);
 }
