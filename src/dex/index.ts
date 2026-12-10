@@ -94,6 +94,7 @@ import { AlgebraIntegral } from './algebra-integral/algebra-integral';
 import { Ekubo } from './ekubo/ekubo';
 import { EkuboV3 } from './ekubo-v3/ekubo-v3';
 import { UniswapV4 } from './uniswap-v4/uniswap-v4';
+import { AegisInk } from './aegis-ink/aegis-ink';
 import { PancakeSwapV2 } from './uniswap-v2/pancake-swap-v2';
 import { uniswapV4Merge } from './uniswap-v4/optimizer';
 import { MiroMigrator } from './miro-migrator/miro-migrator';
@@ -135,6 +136,7 @@ const Dexes = [
   UniswapV2,
   UniswapV3,
   UniswapV4,
+  AegisInk,
   Algebra,
   AlgebraIntegral,
   PancakeSwapV2,
