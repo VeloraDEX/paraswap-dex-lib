@@ -411,11 +411,13 @@ export class Executor03BytecodeBuilder extends ExecutorBytecodeBuilder<
         );
       }
 
-      toAmountPos = this.findAmountPosWithFallback(
-        exchangeData,
-        destAmount,
-        amountsPacked128,
-      );
+      toAmountPos =
+        exchangeParam.insertToAmountPos ??
+        this.findAmountPosWithFallback(
+          exchangeData,
+          destAmount,
+          amountsPacked128,
+        );
     }
 
     const finalFlag = amountsPacked128 ? this.applyIs128(flag) : flag;

@@ -55,12 +55,38 @@ type PathKey = {
   hookData: string;
 };
 
-interface ExactInputSingleParams {
-  poolKey: PoolKey;
-  zeroForOne: boolean;
-  amountIn: bigint;
-  amountOutMinimum: bigint;
-  hookData: string;
+function encodeSingleSwap(
+  poolKey: PoolKey,
+  zeroForOne: boolean,
+  exactAmount: bigint,
+  amountLimit: bigint,
+  minHopPriceX36?: bigint,
+): string {
+  // V4Router 2.1.2 inserts a per-hop price bound before hookData.
+  const withMinHopPrice = minHopPriceX36 !== undefined;
+  return ethers.utils.defaultAbiCoder.encode(
+    [
+      `tuple((address,address,uint24,int24,address),bool,uint128,uint128,${
+        withMinHopPrice ? 'uint256,' : ''
+      }bytes)`,
+    ],
+    [
+      [
+        [
+          poolKey.currency0,
+          poolKey.currency1,
+          poolKey.fee,
+          poolKey.tickSpacing,
+          poolKey.hooks,
+        ],
+        zeroForOne,
+        exactAmount,
+        amountLimit,
+        ...(withMinHopPrice ? [minHopPriceX36] : []),
+        '0x',
+      ],
+    ],
+  );
 }
 
 interface ExactInputParams {
@@ -68,14 +94,6 @@ interface ExactInputParams {
   amountIn: bigint;
   amountOutMinimum: bigint;
   path: PathKey[];
-}
-
-interface ExactOutputSingleParams {
-  poolKey: PoolKey;
-  zeroForOne: boolean;
-  amountOut: bigint;
-  amountInMaximum: bigint;
-  hookData: string;
 }
 
 interface ExactOutputParams {
@@ -299,6 +317,90 @@ function encodeTake(
   return take;
 }
 
+// These swaps have exact v4 currencies (native ETH is address zero), so no
+// automatic WETH conversion is needed before settlement or after the take.
+export function encodeDirectV4SingleSwap(
+  hop: UniswapV4Data['path'][number],
+  amountIn: bigint,
+  amountOut: bigint,
+  recipient: Address,
+  side: SwapSide,
+  minHopPriceX36?: bigint,
+): {
+  exchangeData: string;
+  insertFromAmountPos: number;
+  insertToAmountPos?: number;
+} {
+  const sell = side === SwapSide.SELL;
+  const coder = ethers.utils.defaultAbiCoder;
+  const actions = encodeActions([
+    sell ? Actions.SWAP_EXACT_IN_SINGLE : Actions.SWAP_EXACT_OUT_SINGLE,
+    Actions.SETTLE,
+    Actions.TAKE,
+  ]);
+  const swap = encodeSingleSwap(
+    hop.pool.key,
+    hop.zeroForOne,
+    sell ? amountIn : amountOut,
+    sell ? amountOut : amountIn,
+    minHopPriceX36,
+  );
+  const settle = coder.encode(
+    ['address', 'uint256', 'bool'],
+    [hop.tokenIn, ActionConstants.OPEN_DELTA, false],
+  );
+  const take = coder.encode(
+    ['address', 'address', 'uint256'],
+    [hop.tokenOut, recipient, ActionConstants.OPEN_DELTA],
+  );
+  const inputs = [
+    coder.encode(['bytes', 'bytes[]'], [actions, [swap, settle, take]]),
+  ];
+  const commands = [Commands.V4_SWAP];
+  if (!sell) {
+    commands.push(Commands.SWEEP);
+    inputs.push(
+      coder.encode(
+        ['address', 'address', 'uint256'],
+        [hop.tokenIn, recipient, 0],
+      ),
+    );
+  }
+  const exchangeData = routerIface.encodeFunctionData(
+    'execute(bytes,bytes[])',
+    [
+      ethers.utils.solidityPack(
+        commands.map(() => 'uint8'),
+        commands,
+      ),
+      inputs,
+    ],
+  );
+
+  // Follow the ABI offsets to the first swap tuple. Amount values may also
+  // occur in ABI offsets or other fields, so searching for a value is unsafe.
+  const word = 32;
+  const selector = 4;
+  const offsetAt = (position: number) =>
+    ethers.BigNumber.from(
+      ethers.utils.hexDataSlice(exchangeData, position, position + word),
+    ).toNumber();
+  const firstItem = (array: number) =>
+    array + 2 * word + offsetAt(array + word);
+  const routerInputs = selector + offsetAt(selector + word);
+  const firstInput = firstItem(routerInputs);
+  const actionParams = firstInput + offsetAt(firstInput + word);
+  const swapData = firstItem(actionParams);
+  const swapTuple = swapData + offsetAt(swapData);
+  // Five pool-key words and one direction word precede the amount fields.
+  const exactAmount = swapTuple + 6 * word;
+  return {
+    exchangeData,
+    insertFromAmountPos: sell ? exactAmount : exactAmount + word,
+    insertToAmountPos: sell ? undefined : exactAmount,
+  };
+}
+
 // Single hop encoding for SELL side
 export function swapExactInputSingleCalldata(
   srcToken: Address,
@@ -318,43 +420,11 @@ export function swapExactInputSingleCalldata(
     Actions.TAKE,
   ]);
 
-  const exactInputSingleParams: ExactInputSingleParams = {
+  const swap = encodeSingleSwap(
     poolKey,
-    zeroForOne: path.zeroForOne,
+    path.zeroForOne,
     amountIn,
     amountOutMinimum,
-    hookData: '0x', // empty bytes
-  };
-
-  // encode SWAP_EXACT_IN_SINGLE
-  const swap = ethers.utils.defaultAbiCoder.encode(
-    [
-      /*
-         ExactInputSingleParams {
-            PoolKey poolKey;
-            bool zeroForOne;
-            uint128 amountIn;
-            uint128 amountOutMinimum;
-            bytes hookData;
-         }
-      */
-      'tuple((address,address,uint24,int24,address) poolKey, bool zeroForOne, uint128 amountIn, uint128 amountOutMinimum, bytes hookData)',
-    ],
-    [
-      [
-        [
-          poolKey.currency0,
-          poolKey.currency1,
-          poolKey.fee,
-          poolKey.tickSpacing,
-          poolKey.hooks,
-        ],
-        exactInputSingleParams.zeroForOne,
-        exactInputSingleParams.amountIn,
-        exactInputSingleParams.amountOutMinimum,
-        exactInputSingleParams.hookData,
-      ],
-    ],
   );
 
   const settle = encodeSettle(srcToken, data, weth);
@@ -475,49 +545,16 @@ export function swapExactOutputSingleCalldata(
 ): string {
   const path = data.path[0];
   const poolKey = path.pool.key;
-  const amountInMaximum = BI_MAX_UINT128;
   const actions = encodeActions([
     Actions.SWAP_EXACT_OUT_SINGLE,
     Actions.SETTLE,
     Actions.TAKE,
   ]);
-  const exactOutputSingleParams: ExactOutputSingleParams = {
+  const swap = encodeSingleSwap(
     poolKey,
-    zeroForOne: path.zeroForOne,
+    path.zeroForOne,
     amountOut,
-    amountInMaximum,
-    hookData: '0x', // empty bytes
-  };
-
-  // encode SWAP_EXACT_OUTPUT_SINGLE
-  const swap = ethers.utils.defaultAbiCoder.encode(
-    [
-      /*
-        ExactOutputSingleParams {
-          PoolKey poolKey;
-          bool zeroForOne;
-          uint128 amountOut;
-          uint128 amountInMaximum;
-          bytes hookData;
-        }
-      */
-      'tuple((address,address,uint24,int24,address) poolKey, bool zeroForOne, uint128 amountOut, uint128 amountInMaximum, bytes hookData)',
-    ],
-    [
-      [
-        [
-          poolKey.currency0,
-          poolKey.currency1,
-          poolKey.fee,
-          poolKey.tickSpacing,
-          poolKey.hooks,
-        ],
-        exactOutputSingleParams.zeroForOne,
-        exactOutputSingleParams.amountOut,
-        exactOutputSingleParams.amountInMaximum,
-        exactOutputSingleParams.hookData,
-      ],
-    ],
+    BI_MAX_UINT128,
   );
 
   const settle = encodeSettle(srcToken, data, weth);
