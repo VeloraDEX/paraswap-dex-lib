@@ -1,5 +1,6 @@
 import { defaultAbiCoder, Interface } from '@ethersproject/abi';
 import { getAddress } from '@ethersproject/address';
+import { arrayify } from '@ethersproject/bytes';
 import { keccak256 } from '@ethersproject/keccak256';
 import QuoterAbi from '../../abi/uniswap-v4/quoter.abi.json';
 import { BI_MAX_UINT128 } from '../../bigint-constants';
@@ -36,9 +37,12 @@ import {
 const CATALOG_TTL_MS = 60_000;
 const CATALOG_TIMEOUT_MS = 2_000;
 const DYNAMIC_FEE = '8388608';
+// V4Quoter interprets exact input as signed int128 before negating it.
+const MAX_SWAP_AMOUNT = BI_MAX_UINT128 >> 1n;
 const QUOTER = new Interface(QuoterAbi);
 const EXECUTION_GAS_OVERHEAD = 60_000;
 const QUOTE_BATCH_SIZE = 16;
+const CALLDATA_SAMPLE_AMOUNT = (1n << 80n) - 1n;
 
 type MarketRecord = {
   chainId: number;
@@ -52,6 +56,8 @@ type MarketRecord = {
 type Market = Pool & { liquidityUSD: number };
 
 type Quote = { amount: bigint; gas: number };
+
+type AegisInkData = UniswapV4Data & { side: SwapSide };
 
 function toCurrency(token: Address): Address {
   return isETHAddress(token) ? NULL_ADDRESS : token.toLowerCase();
@@ -85,7 +91,7 @@ function isDeploymentPool(pool: Pool, deployment: AegisInkDeployment): boolean {
   );
 }
 
-export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
+export class AegisInk extends SimpleExchange implements IDex<AegisInkData> {
   static dexKeysWithNetwork = getDexKeysWithNetwork(AegisInkConfig);
 
   readonly hasConstantPriceLargeAmounts = false;
@@ -186,7 +192,7 @@ export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
     side: SwapSide,
     blockNumber: number,
     limitPools?: string[],
-  ): Promise<ExchangePrices<UniswapV4Data> | null> {
+  ): Promise<ExchangePrices<AegisInkData> | null> {
     const from = toCurrency(srcToken.address);
     const to = toCurrency(destToken.address);
     const limit = limitPools && new Set(limitPools);
@@ -201,7 +207,7 @@ export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
       side === SwapSide.SELL ? srcToken.decimals : destToken.decimals,
     );
     const samples = [...new Set([unitAmount, ...amounts])].filter(
-      amount => amount > 0n && amount <= BI_MAX_UINT128,
+      amount => amount > 0n && amount <= MAX_SWAP_AMOUNT,
     );
     if (!samples.length) return null;
 
@@ -242,7 +248,7 @@ export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
       false,
     );
 
-    const prices: ExchangePrices<UniswapV4Data> = [];
+    const prices: ExchangePrices<AegisInkData> = [];
     pools.forEach((pool, index) => {
       const offset = index * samples.length;
       const outputs = new Map(
@@ -263,6 +269,7 @@ export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
         unit: outputs.get(unitAmount)?.amount ?? 0n,
         prices: poolPrices,
         data: {
+          side,
           path: [
             {
               pool: { id: pool.id, key: pool.key },
@@ -290,6 +297,8 @@ export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
     tokenAddress: Address,
     limit: number,
   ): Promise<PoolLiquidity[]> {
+    if (limit <= 0) return [];
+
     const currency = toCurrency(tokenAddress);
     const pools = (await this.getMarkets())
       .filter(
@@ -297,8 +306,7 @@ export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
           liquidityUSD > 0 &&
           (currency === key.currency0 || currency === key.currency1),
       )
-      .sort((a, b) => b.liquidityUSD - a.liquidityUSD)
-      .slice(0, limit);
+      .sort((a, b) => b.liquidityUSD - a.liquidityUSD);
     const connectors = pools.map(({ key }) =>
       currency === key.currency0 ? key.currency1 : key.currency0,
     );
@@ -322,35 +330,52 @@ export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
       });
     }
 
-    return pools.flatMap((pool, i) => {
-      const connector = connectors[i];
-      const tokenDecimals = decimals.get(connector);
-      if (tokenDecimals === undefined) return [];
-      return [
-        {
-          exchange: this.dexKey,
-          address: this.deployment.poolManager,
-          poolIdentifier: this.poolIdentifier(pool),
-          liquidityUSD: pool.liquidityUSD,
-          connectorTokens: [
-            {
-              address: connector === NULL_ADDRESS ? ETHER_ADDRESS : connector,
-              decimals: tokenDecimals,
-            },
-          ],
-        },
-      ];
-    });
+    return pools
+      .flatMap((pool, i) => {
+        const connector = connectors[i];
+        const tokenDecimals = decimals.get(connector);
+        if (tokenDecimals === undefined) return [];
+        return [
+          {
+            exchange: this.dexKey,
+            address: pool.id,
+            poolIdentifier: this.poolIdentifier(pool),
+            liquidityUSD: pool.liquidityUSD,
+            connectorTokens: [
+              {
+                address: connector === NULL_ADDRESS ? ETHER_ADDRESS : connector,
+                decimals: tokenDecimals,
+              },
+            ],
+          },
+        ];
+      })
+      .slice(0, limit);
   }
 
-  getCalldataGasCost(poolPrices: PoolPrices<UniswapV4Data>): number[] {
-    const cost =
-      CALLDATA_GAS_COST.DEX_OVERHEAD +
-      3 * CALLDATA_GAS_COST.ADDRESS +
-      2 * CALLDATA_GAS_COST.AMOUNT +
-      2 * CALLDATA_GAS_COST.wordNonZeroBytes(3) +
-      CALLDATA_GAS_COST.BOOL +
-      (this.deployment.requiresMinHopPrice ? CALLDATA_GAS_COST.ZERO : 0);
+  getCalldataGasCost(poolPrices: PoolPrices<AegisInkData>): number[] {
+    const {
+      path: [hop],
+      side,
+    } = poolPrices.data;
+    // The executor allocates the actual amounts and recipient later. Use the
+    // same ten-byte amount assumption as the shared calldata gas constants.
+    const { exchangeData } = encodeDirectV4SingleSwap(
+      hop,
+      CALLDATA_SAMPLE_AMOUNT,
+      side === SwapSide.SELL ? 0n : CALLDATA_SAMPLE_AMOUNT,
+      this.deployment.router,
+      side,
+      this.deployment.requiresMinHopPrice ? 0n : undefined,
+    );
+    const cost = arrayify(exchangeData).reduce(
+      (sum, byte) =>
+        sum +
+        (byte === 0
+          ? CALLDATA_GAS_COST.ZERO_BYTE
+          : CALLDATA_GAS_COST.NONZERO_BYTE),
+      CALLDATA_GAS_COST.DEX_OVERHEAD,
+    );
     return poolPrices.prices.map(price => (price === 0n ? 0 : cost));
   }
 
@@ -368,13 +393,14 @@ export class AegisInk extends SimpleExchange implements IDex<UniswapV4Data> {
     srcAmount: string,
     destAmount: string,
     recipient: Address,
-    data: UniswapV4Data,
+    data: AegisInkData,
     side: SwapSide,
   ): DexExchangeParam {
     const from = toCurrency(srcToken);
     const to = toCurrency(destToken);
     const [hop] = data.path;
     if (
+      data.side !== side ||
       data.path.length !== 1 ||
       !isDeploymentPool(hop.pool, this.deployment) ||
       !matchesPair(hop.pool, from, to) ||

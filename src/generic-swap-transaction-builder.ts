@@ -73,6 +73,7 @@ const remoteDexExchangeParamSchema = joi
     swappedAmountNotPresentInExchangeData: joi.boolean().empty(null),
     returnAmountPos: joi.number().integer().min(0).max(255).empty(null),
     insertFromAmountPos: joi.number().integer().min(0).max(65535).empty(null),
+    insertToAmountPos: joi.number().integer().min(0).max(65535).empty(null),
     amountsPacked128: joi.boolean().empty(null),
     permit2Approval: joi.boolean().empty(null),
     minDeadline: joi.string().pattern(/^\d+$/).empty(null),
@@ -107,6 +108,7 @@ const COMPARED_DEX_PARAM_FIELDS: (keyof DexExchangeParam)[] = [
   'swappedAmountNotPresentInExchangeData',
   'returnAmountPos',
   'insertFromAmountPos',
+  'insertToAmountPos',
   'amountsPacked128',
   'permit2Approval',
 ];

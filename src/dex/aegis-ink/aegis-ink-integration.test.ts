@@ -12,6 +12,7 @@ import {
 } from '../../constants';
 import { IDexHelper } from '../../dex-helper';
 import { Executor03BytecodeBuilder } from '../../executor/Executor03BytecodeBuilder';
+import { normaliseRemoteDexExchangeParam } from '../../generic-swap-transaction-builder';
 import { MultiCallParams } from '../../lib/multi-wrapper';
 import { AegisInk } from './aegis-ink';
 
@@ -229,6 +230,11 @@ describe('Aegis markets on Ink', () => {
     const calldataGas = dex.getCalldataGasCost(prices![0]);
     expect(calldataGas[1]).toBeGreaterThan(0);
     expect(calldataGas).toEqual([0, calldataGas[1], 0, calldataGas[1]]);
+    const buyGas = dex.getCalldataGasCost({
+      ...prices![0],
+      data: { ...prices![0].data, side: SwapSide.BUY },
+    });
+    expect(buyGas[1]).toBeGreaterThan(calldataGas[1]);
 
     const exchange = dex.getDexParam(
       USDC.address,
@@ -439,12 +445,68 @@ describe('Aegis markets on Ink', () => {
     expect(tryAggregate).toHaveBeenCalledTimes(1);
   });
 
+  it('quotes only amounts that fit the signed v4 balance delta', async () => {
+    const invalid = 1n << 127n;
+    const valid = invalid - 1n;
+    const { helper, tryAggregate } = mockHelper(
+      [AEGIS_MARKET],
+      [
+        [1_000_000n, 100_000],
+        [2n, 120_000],
+      ],
+    );
+    const dex = new AegisInk(Network.INK, 'AegisUniswapV4', helper);
+    const prices = await dex.getPricesVolume(
+      USDC,
+      USDG,
+      [0n, valid, invalid],
+      SwapSide.SELL,
+      BLOCK,
+    );
+
+    expect(prices?.[0].prices).toEqual([0n, 2n, 0n]);
+    const [, calls] = tryAggregate.mock.calls[0];
+    expect(calls).toHaveLength(2);
+    const { args } = QUOTER.parseTransaction({ data: calls[1].callData });
+    expect(args[0].exactAmount.toString()).toBe(valid.toString());
+  });
+
+  it('validates the destination amount offset from a remote encoder', () => {
+    const raw = {
+      needWrapNative: false,
+      exchangeData: '0x1234',
+      targetExchange: CALAMARI.router,
+      dexFuncHasRecipient: true,
+    };
+    expect(
+      normaliseRemoteDexExchangeParam({ ...raw, insertToAmountPos: 772 }),
+    ).toHaveProperty('insertToAmountPos', 772);
+    expect(
+      normaliseRemoteDexExchangeParam({ ...raw, insertToAmountPos: null }),
+    ).not.toHaveProperty('insertToAmountPos');
+    for (const insertToAmountPos of [-1, 65536, 1.5, 'invalid']) {
+      expect(() =>
+        normaliseRemoteDexExchangeParam({ ...raw, insertToAmountPos }),
+      ).toThrow();
+    }
+  });
+
   it('publishes liquid pool connectors only when token decimals resolve', async () => {
-    const { helper, tryAggregate } = mockHelper([AEGIS_MARKET]);
-    tryAggregate.mockImplementationOnce(async (_mandatory, [call]) => [
+    const poolKey = { ...AEGIS_MARKET.poolKey, currency1: WETH };
+    const lowerRanked = {
+      ...AEGIS_MARKET,
+      poolId: hashPoolKey(poolKey),
+      poolKey,
+      metrics: { tvlUsd: 10_000 },
+    };
+    const { helper, tryAggregate } = mockHelper([AEGIS_MARKET, lowerRanked]);
+    tryAggregate.mockImplementationOnce(async (_mandatory, [top, next]) => [
+      { success: true, returnData: top.decodeFunction('0x') },
       {
         success: true,
-        returnData: call.decodeFunction(defaultAbiCoder.encode(['uint8'], [6])),
+        returnData: next.decodeFunction(
+          defaultAbiCoder.encode(['uint8'], [18]),
+        ),
       },
     ]);
     const dex = new AegisInk(Network.INK, 'AegisUniswapV4', helper);
@@ -452,14 +514,14 @@ describe('Aegis markets on Ink', () => {
       dex.getTopPoolsForToken(USDC.address, 1),
     ).resolves.toMatchObject([
       {
-        address: UNISWAP.poolManager,
-        connectorTokens: [USDG],
-        liquidityUSD: AEGIS_MARKET.metrics.tvlUsd,
+        address: lowerRanked.poolId,
+        connectorTokens: [{ address: WETH, decimals: 18 }],
+        liquidityUSD: lowerRanked.metrics.tvlUsd,
       },
     ]);
     const [, calls] = tryAggregate.mock.calls[0];
-    expect(calls[0].target).toBe(USDG.address);
-    expect(calls[0].callData).toBe('0x313ce567');
+    expect(calls.map(call => call.target)).toEqual([USDG.address, WETH]);
+    expect(calls.every(call => call.callData === '0x313ce567')).toBe(true);
     await expect(dex.getTopPoolsForToken(USDC.address, 1)).resolves.toEqual([]);
   });
 });
