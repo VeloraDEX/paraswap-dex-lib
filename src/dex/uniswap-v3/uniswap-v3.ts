@@ -124,7 +124,7 @@ export class UniswapV3
         'OkuTradeV3',
         'PangolinV3',
         'Wagmi',
-      'OwlSwapV3',
+        'OwlSwapV3',
       ]),
     );
 
