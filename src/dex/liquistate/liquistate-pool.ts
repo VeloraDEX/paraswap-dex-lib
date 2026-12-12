@@ -3,6 +3,7 @@ import { DeepReadonly } from 'ts-essentials';
 import { Log, Logger } from '../../types';
 import { catchParseLogError } from '../../utils';
 import { StatefulEventSubscriber } from '../../stateful-event-subscriber';
+import { getTopicLogDecoder } from '../../lib/topic-log-decoder';
 import { IDexHelper } from '../../dex-helper/idex-helper';
 import { MultiCallParams } from '../../lib/multi-wrapper';
 import {
@@ -36,7 +37,7 @@ export class LiquistateEventPool extends StatefulEventSubscriber<PoolState> {
   ) {
     super(parentName, `curve_${info.curve}`, dexHelper, logger);
 
-    this.logDecoder = (log: Log) => curveIface.parseLog(log);
+    this.logDecoder = (log: Log) => getTopicLogDecoder(curveIface).decode(log);
     this.addressesSubscribed = [info.curve];
 
     this.handlers['Buy'] = this.handleBuy.bind(this);

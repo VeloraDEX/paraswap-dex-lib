@@ -3,6 +3,7 @@ import { DeepReadonly } from 'ts-essentials';
 import { Address, Log, Logger } from '../../types';
 import { catchParseLogError } from '../../utils';
 import { StatefulEventSubscriber } from '../../stateful-event-subscriber';
+import { getTopicLogDecoder } from '../../lib/topic-log-decoder';
 import { IDexHelper } from '../../dex-helper/idex-helper';
 import { uint256ToBigInt } from '../../lib/decoders';
 import CoinFactoryABI from '../../abi/liquistate/CoinFactory.json';
@@ -40,7 +41,7 @@ export class LiquistateFactory extends StatefulEventSubscriber<FactoryState> {
     log: Readonly<Log>,
   ): DeepReadonly<FactoryState> | null {
     try {
-      const event = factoryIface.parseLog(log);
+      const event = getTopicLogDecoder(factoryIface).decode(log);
       if (event.name === 'CoinCreated') {
         const curve = (event.args.curve as string).toLowerCase();
         this.onCoinCreated(curve, log.blockNumber).catch(e =>

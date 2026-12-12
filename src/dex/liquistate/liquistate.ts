@@ -10,7 +10,12 @@ import {
   DexExchangeParam,
   NumberAsString,
 } from '../../types';
-import { SwapSide, Network, ETHER_ADDRESS } from '../../constants';
+import {
+  SwapSide,
+  Network,
+  ETHER_ADDRESS,
+  NULL_ADDRESS,
+} from '../../constants';
 import * as CALLDATA_GAS_COST from '../../calldata-gas-cost';
 import { getBigIntPow, getDexKeysWithNetwork, isETHAddress } from '../../utils';
 import { IDex } from '../../dex/idex';
@@ -113,7 +118,7 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
 
   protected async fetchCurveStatics(
     curves: Address[],
-    blockNumber: number,
+    blockNumber: number | 'latest',
   ): Promise<CurveStatic[]> {
     const fields: [string, MultiCallParams<any>['decodeFunction']][] = [
       ['coin', addressDecode],
@@ -167,9 +172,18 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
             this.logger,
             info,
           );
+          try {
+            await pool.initialize(blockNumber);
+          } catch (e) {
+            // Leave the curve unregistered so later discovery retries it.
+            this.logger.error(
+              `${this.dexKey}: failed to initialize curve ${info.curve}`,
+              e,
+            );
+            return;
+          }
           this.pools[info.curve] = pool;
           this.curveOfCoin[info.coin] = info.curve;
-          await pool.initialize(blockNumber);
         }),
     );
   }
@@ -289,7 +303,7 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
   // buy(recipient) is payable and spends all of msg.value; it has no minOut.
   // Slippage is enforced by Augustus, which checks the received amount
   // against the user's minimum at the end of the route.
-  getDexParam(
+  async getDexParam(
     srcToken: Address,
     destToken: Address,
     srcAmount: NumberAsString,
@@ -298,16 +312,22 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
     data: LiquistateData,
     side: SwapSide,
     executorAddress: Address,
-  ): DexExchangeParam {
+  ): Promise<DexExchangeParam> {
     if (side === SwapSide.BUY)
       throw new Error(`${this.dexKey}: BUY not supported`);
     const curve = data.exchange.toLowerCase();
-    const pool = this.pools[curve];
-    const coin = pool
-      ? pool.info.coin
-      : this.curveOfCoinReverse(curve, srcToken, destToken);
-    const isBuy = destToken.toLowerCase() === coin;
-    const ethQuote = !pool || pool.info.quoteType === QuoteType.ETH;
+    const info = await this.resolveCurve(curve);
+    const src = srcToken.toLowerCase();
+    const dest = destToken.toLowerCase();
+
+    let isBuy: boolean;
+    if (dest === info.coin && this.isQuoteOf(info, src)) isBuy = true;
+    else if (src === info.coin && this.isQuoteOf(info, dest)) isBuy = false;
+    else
+      throw new Error(
+        `${this.dexKey}: ${src} -> ${dest} does not match curve ${curve}`,
+      );
+    const ethQuote = info.quoteType === QuoteType.ETH;
     // Native ETH paid out by sell() must land on the executor when it has
     // to be wrapped into WETH afterwards.
     const wrapAfter = !isBuy && this.dexHelper.config.isWETH(destToken);
@@ -340,17 +360,37 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
     };
   }
 
-  // getDexParam may run on an instance without pricing state; the coin is
-  // then whichever side is not the quote asset.
-  protected curveOfCoinReverse(
-    _curve: Address,
-    srcToken: Address,
-    destToken: Address,
-  ): Address {
-    const src = srcToken.toLowerCase();
-    return isETHAddress(src) || this.dexHelper.config.isWETH(src)
-      ? destToken.toLowerCase()
-      : src;
+  // Curve metadata is immutable. Use the pricing state when loaded; a
+  // builder instance without pricing state reads it from the curve. Throws
+  // if it cannot be resolved, so a swap is never encoded for the wrong quote.
+  protected curveInfoCache: Record<Address, CurveInfo> = {};
+
+  protected async resolveCurve(curve: Address): Promise<CurveInfo> {
+    const pool = this.pools[curve];
+    if (pool) return pool.info;
+    const cached = this.curveInfoCache[curve];
+    if (cached) return cached;
+    let info: CurveStatic;
+    try {
+      [info] = await this.fetchCurveStatics([curve], 'latest');
+    } catch (e) {
+      throw new Error(
+        `${this.dexKey}: cannot resolve curve ${curve}: ${
+          (e as Error).message
+        }`,
+      );
+    }
+    if (
+      !info ||
+      !info.coin ||
+      info.coin === NULL_ADDRESS ||
+      (info.quoteType !== QuoteType.ETH && info.quoteType !== QuoteType.USDC)
+    ) {
+      throw new Error(`${this.dexKey}: unsupported or unknown curve ${curve}`);
+    }
+    const { graduated: _graduated, ...rest } = info;
+    this.curveInfoCache[curve] = rest;
+    return rest;
   }
 
   async updatePoolState(): Promise<void> {}
