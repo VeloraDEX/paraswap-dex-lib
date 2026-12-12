@@ -1,0 +1,87 @@
+[
+  {
+    "type": "function",
+    "name": "allCoins",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "address"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "allCoinsLength",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "curveOf",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "address"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "CoinCreated",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "creator",
+        "indexed": true
+      },
+      {
+        "type": "address",
+        "name": "coin",
+        "indexed": true
+      },
+      {
+        "type": "address",
+        "name": "curve",
+        "indexed": true
+      },
+      {
+        "type": "uint8",
+        "name": "quoteType"
+      },
+      {
+        "type": "address",
+        "name": "quoteToken"
+      },
+      {
+        "type": "uint16",
+        "name": "taxBps"
+      },
+      {
+        "type": "uint256",
+        "name": "bundledTokens"
+      }
+    ]
+  }
+]
