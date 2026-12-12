@@ -107,6 +107,7 @@ import { Cap } from './cap/cap';
 import { PancakeSwapInfinity } from './pancakeswap-infinity/pancakeswap-infinity';
 import { Metric } from './metric/metric';
 import { Tessera } from './tessera/tessera';
+import { Liquistate } from './liquistate/liquistate';
 
 const LegacyDexes = [
   CurveV2,
@@ -200,6 +201,7 @@ const Dexes = [
   Blackhole,
   BlackholeCL,
   Cap,
+  Liquistate,
 ];
 
 export type LegacyDexConstructor = new (dexHelper: IDexHelper) => IDexTxBuilder<
