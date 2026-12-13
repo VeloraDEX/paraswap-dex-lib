@@ -107,6 +107,7 @@ import { Cap } from './cap/cap';
 import { PancakeSwapInfinity } from './pancakeswap-infinity/pancakeswap-infinity';
 import { Metric } from './metric/metric';
 import { Tessera } from './tessera/tessera';
+import { FloorAmm } from './floor-amm/floor-amm';
 
 const LegacyDexes = [
   CurveV2,
@@ -124,6 +125,7 @@ const LegacyDexes = [
 ];
 
 const Dexes = [
+  FloorAmm,
   dETH,
   Bebop,
   Dexalot,
