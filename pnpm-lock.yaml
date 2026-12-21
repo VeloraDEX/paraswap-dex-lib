@@ -16,6 +16,9 @@ importers:
       '@bgd-labs/aave-address-book':
         specifier: 4.34.1
         version: 4.34.1(viem@2.48.11(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6))
+      '@bolt-liquidity-hq/bolt-sdk':
+        specifier: 0.0.5
+        version: 0.0.5
       '@ethersproject/abi':
         specifier: ^5.7.0
         version: 5.8.0
@@ -524,6 +527,12 @@ packages:
       }
     peerDependencies:
       viem: ^2.23.5
+
+  '@bolt-liquidity-hq/bolt-sdk@0.0.5':
+    resolution:
+      {
+        integrity: sha512-27ifef+s5Xge/vKmsL/tSmjmkMC7A/MTpxIJUy3+Bkh96UOzQuVfoojb0cePRcoWdoGVQkjI8qwMJ2lJIkmUQw==,
+      }
 
   '@cspotcode/source-map-support@0.8.1':
     resolution:
@@ -7508,6 +7517,8 @@ snapshots:
   '@bgd-labs/aave-address-book@4.34.1(viem@2.48.11(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6))':
     dependencies:
       viem: 2.48.11(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)
+
+  '@bolt-liquidity-hq/bolt-sdk@0.0.5': {}
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
