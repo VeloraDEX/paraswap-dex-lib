@@ -28,14 +28,26 @@ import {
 } from './types';
 import {
   BACKUP_ENTRIES,
+  FLIP_PROBES,
   GAS,
+  MAX_FLIPS,
   MAX_LIST_ENTRIES,
   MAX_UNSPENT_BPS,
   OloBookConfig,
+  SEAT_EXPIRY_MARGIN_S,
 } from './config';
 import { OloBookEventPool } from './olo-book-pool';
 import { AMOUNT_LIMIT, quoteDown, TakeRefusal } from './math';
-import { consumedOrders, encodeTakeList, planTake, takeGas } from './take-list';
+import {
+  consumedOrders,
+  encodeFlipsHop,
+  encodeTakeList,
+  ListedOrder,
+  pendingFlipOrders,
+  PlannedTake,
+  planTake,
+  takeGas,
+} from './take-list';
 
 // The router's take word (limitorder-org/v1-periphery, docs/OLO_ROUTER.md,
 // "Interface"): buyBase bit 0 | amount bits 1-112 (0: auto, what is left of
@@ -45,8 +57,15 @@ const TAKE_BUY_AUTO = 1n | (0x02n << 113n);
 const TAKE_SELL_AUTO = 0n;
 // `dest`: the recipient (bits 0-159) | the deadline (bits 160-223).
 const NO_DEADLINE = ((1n << 64n) - 1n) << 160n;
-// `swap(c, take, amounts, dest, list)`: `amounts` is the third word.
-const AMOUNTS_POS = 4 + 2 * 32;
+// `swap(c, take, amounts, dest, list)`: `amounts` is the third word;
+// `swapRoute(amounts, dest, hops)`: the first.
+const SWAP_AMOUNTS_POS = 4 + 2 * 32;
+const ROUTE_AMOUNTS_POS = 4;
+// A route hop's take bits (OLO_ROUTER.md, Interface): its input from the payer,
+// its output to the recipient, and flips run before its take.
+const FROM_PAYER = 1n << 198n;
+const TO_RECIPIENT = 1n << 199n;
+const FLIPS = 1n << 200n;
 
 export class OloBook extends SimpleExchange implements IDex<OloBookData> {
   readonly eventPool: OloBookEventPool;
@@ -124,6 +143,72 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     return out;
   }
 
+  /** The unix time a flip is priced for: a seat expiring before the transaction lands does not count. */
+  now = () => Math.floor(Date.now() / 1000) + SEAT_EXPIRY_MARGIN_S;
+
+  /**
+   * The orders a take of the version consumes, best first: its resting orders
+   * and, in the market's current version, the legs pending flips would grow
+   * (a router FLIPS hop runs them just before the take).
+   */
+  private ordersFor(
+    state: DeepReadonly<PoolState>,
+    market: DeepReadonly<Market>,
+    ver: DeepReadonly<MarketVersion>,
+    buy: boolean,
+  ): ListedOrder[] {
+    const flips =
+      ver.version === market.currentVersion
+        ? pendingFlipOrders(
+            state,
+            market.marketId,
+            buy,
+            this.now(),
+            FLIP_PROBES,
+          )
+        : [];
+    return consumedOrders(ver, buy, flips).slice(0, MAX_LIST_ENTRIES);
+  }
+
+  /** The take of `amount`, or undefined when the book refuses it or is too thin for it. */
+  private plan(
+    orders: ListedOrder[],
+    buy: boolean,
+    amount: bigint,
+    feePpm: number,
+  ): PlannedTake | undefined {
+    if (amount === 0n || amount >= AMOUNT_LIMIT) return undefined;
+    let plan: PlannedTake;
+    try {
+      plan = planTake(orders, buy, amount, feePpm, BACKUP_ENTRIES, MAX_FLIPS);
+    } catch (e) {
+      if (e instanceof TakeRefusal) return undefined;
+      throw e;
+    }
+    // what the input pays: quote with the fee for a buy, base for a sell
+    const spent = buy ? plan.outcome.quoteAmount : plan.outcome.base;
+    if ((amount - spent) * 10_000n > amount * MAX_UNSPENT_BPS) {
+      return undefined; // the book is too thin for this amount
+    }
+    return plan;
+  }
+
+  /** A plan's list and flips as the transaction builder reads them back. */
+  private takeData(plan: PlannedTake): Pick<OloBookData, 'list' | 'flips'> {
+    const { list, offsets } = encodeTakeList(plan.listed);
+    if (!plan.flips.length) return { list };
+    return {
+      list,
+      flips: plan.flips.map(({ flip, index }) => ({
+        strategy: flip.strategy,
+        pairId: flip.pairId,
+        tag: '0x' + flip.tag.toString(16),
+        probes: flip.probes,
+        entry: offsets[index],
+      })),
+    };
+  }
+
   async getPoolIdentifiers(
     srcToken: Token,
     destToken: Token,
@@ -134,7 +219,10 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     const state = this.eventPool.getStaleState();
     if (!state) return [];
     return this.versionsFor(state, srcToken, destToken)
-      .filter(({ ver, buy }) => consumedOrders(ver, buy).length > 0)
+      .filter(
+        ({ market, ver, buy }) =>
+          this.ordersFor(state, market, ver, buy).length > 0,
+      )
       .map(({ market, ver }) =>
         this.poolIdentifier(market.marketId, ver.version),
       );
@@ -162,26 +250,12 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     )) {
       const id = this.poolIdentifier(market.marketId, ver.version);
       if (limitPools && !limitPools.includes(id)) continue;
-      const orders = consumedOrders(ver, buy).slice(0, MAX_LIST_ENTRIES);
+      const orders = this.ordersFor(state, market, ver, buy);
       if (orders.length === 0) continue;
 
-      const quote = (amount: bigint) => {
-        if (amount === 0n || amount >= AMOUNT_LIMIT) return undefined;
-        let plan;
-        try {
-          plan = planTake(orders, buy, amount, ver.feePpm, BACKUP_ENTRIES);
-        } catch (e) {
-          if (e instanceof TakeRefusal) return undefined;
-          throw e;
-        }
-        // what the input pays: quote with the fee for a buy, base for a sell
-        const spent = buy ? plan.outcome.quoteAmount : plan.outcome.base;
-        if ((amount - spent) * 10_000n > amount * MAX_UNSPENT_BPS) {
-          return undefined; // the book is too thin for this amount
-        }
-        return plan;
-      };
-      const out = (plan: ReturnType<typeof quote>) =>
+      const quote = (amount: bigint) =>
+        this.plan(orders, buy, amount, ver.feePpm);
+      const out = (plan: PlannedTake | undefined) =>
         plan ? (buy ? plan.outcome.base : plan.outcome.quoteAmount) : 0n;
 
       const plans = amounts.map(quote);
@@ -191,7 +265,6 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
       // the list for the largest amount that fills: it serves every smaller one
       let largest = plans.length - 1;
       while (largest > 0 && !plans[largest]?.outcome.fills.length) largest--;
-      const list = encodeTakeList(plans[largest]!.listed);
 
       result.push({
         prices,
@@ -201,7 +274,7 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
           version: ver.version,
           c: ver.c,
           buy,
-          list,
+          ...this.takeData(plans[largest]!),
         },
         exchange: this.dexKey,
         poolIdentifiers: [id],
@@ -213,8 +286,11 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
   }
 
   getCalldataGasCost(poolPrices: PoolPrices<OloBookData>): number | number[] {
-    // swap(c, take, amounts, dest, list): four words and the list's bytes
-    const listBytes = (poolPrices.data.list.length - 2) / 2;
+    // swap(c, take, amounts, dest, list): four words and the list's bytes; a
+    // FLIPS hop adds its 80-byte head and 38 bytes a flip
+    const { list, flips } = poolPrices.data;
+    const listBytes = (list.length - 2) / 2;
+    const flipBytes = flips?.length ? 1 + 80 + 38 * flips.length : 0;
     return (
       CALLDATA_GAS_COST.DEX_OVERHEAD +
       CALLDATA_GAS_COST.FULL_WORD * 2 +
@@ -222,7 +298,7 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
       CALLDATA_GAS_COST.ADDRESS +
       CALLDATA_GAS_COST.OFFSET_SMALL +
       CALLDATA_GAS_COST.LENGTH_SMALL +
-      listBytes * CALLDATA_GAS_COST.NONZERO_BYTE
+      (listBytes + flipBytes) * CALLDATA_GAS_COST.NONZERO_BYTE
     );
   }
 
@@ -243,12 +319,17 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
   }
 
   /**
-   * One take through OloRouter's `swap`, paid by the router's callback from the
-   * executor (which approves the router). The take's amount is the router's
-   * auto amount (0: all of amountIn), and amountIn is the low half of the
-   * `amounts` word, so the executor's full-word insert of the swap's amount at
-   * that word sets amountIn and leaves amountOut 0: the router then needs no
-   * other change, and Augustus checks the output.
+   * One take through OloRouter, paid by the router's callback from the executor
+   * (which approves the router). The take's amount is the router's auto amount
+   * (0: all of amountIn), and amountIn is the low half of the `amounts` word,
+   * so the executor's full-word insert of the swap's amount at that word sets
+   * amountIn and leaves amountOut 0: the router then needs no other change, and
+   * Augustus checks the output.
+   *
+   * A take without pending flips is `swap(c, take, amounts, dest, list)`. One
+   * with flips is `swapRoute(amounts, dest, hops)` with a single FLIPS hop
+   * (from the payer, to the recipient): the router runs each flip, writes the
+   * position of the leg it grew into that leg's entry, then takes.
    */
   getDexParam(
     _srcToken: Address,
@@ -261,57 +342,62 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
   ): DexExchangeParam {
     if (side === SwapSide.BUY)
       throw new Error(`${this.dexKey}: BUY not supported`);
-    const list = this.freshList(data, BigInt(srcAmount)) ?? data.list;
-    const exchangeData = this.routerIface.encodeFunctionData('swap', [
-      data.c,
-      data.buy ? TAKE_BUY_AUTO : TAKE_SELL_AUTO,
-      BigInt(srcAmount), // amountIn, amountOut 0
-      BigInt(recipient) | NO_DEADLINE,
-      list,
-    ]);
+    const { list, flips } = this.freshTake(data, BigInt(srcAmount)) ?? data;
+    const take = data.buy ? TAKE_BUY_AUTO : TAKE_SELL_AUTO;
+    const amounts = BigInt(srcAmount); // amountIn, amountOut 0
+    const dest = BigInt(recipient) | NO_DEADLINE;
+    const route = !!flips?.length;
+    const exchangeData = route
+      ? this.routerIface.encodeFunctionData('swapRoute', [
+          amounts,
+          dest,
+          encodeFlipsHop(
+            data.c,
+            take | FROM_PAYER | TO_RECIPIENT | FLIPS,
+            list,
+            flips!.map(f => ({ ...f, tag: BigInt(f.tag) })),
+          ),
+        ])
+      : this.routerIface.encodeFunctionData('swap', [
+          data.c,
+          take,
+          amounts,
+          dest,
+          list,
+        ]);
     return {
       needWrapNative: this.needWrapNative,
       dexFuncHasRecipient: true,
       exchangeData,
       targetExchange: this.params.router,
       spender: this.params.router,
-      insertFromAmountPos: AMOUNTS_POS,
+      insertFromAmountPos: route ? ROUTE_AMOUNTS_POS : SWAP_AMOUNTS_POS,
       returnAmountPos: extractReturnAmountPosition(
         this.routerIface,
-        'swap',
+        route ? 'swapRoute' : 'swap',
         'received',
       ),
     };
   }
 
   /**
-   * The take list rebuilt from the latest state this instance holds, for the
-   * amount being sent, or undefined (then the pricing's list is used: it was
-   * built for the largest amount priced, and a base-mode take stops reading at
-   * its amount).
+   * The take rebuilt from the latest state this instance holds, for the amount
+   * being sent, or undefined (then the pricing's take is used: it was built for
+   * the largest amount priced, and a base-mode take stops reading at its
+   * amount).
    */
-  private freshList(data: OloBookData, amount: bigint): string | undefined {
+  private freshTake(
+    data: OloBookData,
+    amount: bigint,
+  ): Pick<OloBookData, 'list' | 'flips'> | undefined {
     const state = this.eventPool.getStaleState();
-    const ver = state?.markets[data.marketId]?.versions[data.version];
-    if (!ver || ver.c !== data.c) return undefined;
-    const orders = consumedOrders(ver, data.buy).slice(0, MAX_LIST_ENTRIES);
-    if (orders.length === 0 || amount === 0n || amount >= AMOUNT_LIMIT)
-      return undefined;
-    try {
-      const plan = planTake(
-        orders,
-        data.buy,
-        amount,
-        ver.feePpm,
-        BACKUP_ENTRIES,
-      );
-      return plan.outcome.fills.length
-        ? encodeTakeList(plan.listed)
-        : undefined;
-    } catch (e) {
-      if (e instanceof TakeRefusal) return undefined;
-      throw e;
-    }
+    const market = state?.markets[data.marketId];
+    const ver = market?.versions[data.version];
+    if (!state || !market || !ver || ver.c !== data.c) return undefined;
+    const orders = this.ordersFor(state, market, ver, data.buy);
+    if (orders.length === 0) return undefined;
+    const plan = this.plan(orders, data.buy, amount, ver.feePpm);
+    return plan?.outcome.fills.length ? this.takeData(plan) : undefined;
   }
 
   async updatePoolState(): Promise<void> {}
@@ -330,10 +416,10 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
       let baseHeld = 0n; // the asks' base
       let quoteHeld = 0n; // the bids' quote
       for (const ver of Object.values(market.versions)) {
-        for (const o of consumedOrders(ver, true)) {
+        for (const o of this.ordersFor(state, market, ver, true)) {
           baseHeld += o.order.open * 10n ** BigInt(o.order.q);
         }
-        for (const o of consumedOrders(ver, false)) {
+        for (const o of this.ordersFor(state, market, ver, false)) {
           quoteHeld += quoteDown(
             o.order.open * 10n ** BigInt(o.order.q),
             o.order.tick,

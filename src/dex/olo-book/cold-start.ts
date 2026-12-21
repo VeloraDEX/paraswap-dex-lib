@@ -18,6 +18,9 @@ import {
   setSlotWord,
   slotKey,
   toWordHex,
+  emptyState,
+  decodePairWord,
+  bindingKey,
 } from './book-state';
 
 export const COLD_START_SCHEMA_VERSION = 1;
@@ -48,6 +51,33 @@ export type ColdStartPackage = {
     slot: number;
     word: string;
     set: string;
+  }[];
+  /** Every clone the BrokerFactory made (BrokerCreated), with its pause. */
+  brokers: { broker: string; paused: boolean }[];
+  /** Every FlipStrategy of such a clone (StrategyCreated): its policy, its seat on the clone, its live pairs. */
+  strategies: {
+    strategy: string;
+    broker: string;
+    policy: { enabled: boolean; minEligibleFilled: string };
+    /** `delegateOf(strategy)` on the clone, and the markets it allows (`marketAllowed`) when not allMarkets. */
+    seat: {
+      expiry: number;
+      generation: string;
+      actions: number;
+      active: boolean;
+      allMarkets: boolean;
+      markets: number[];
+    };
+    pairs: {
+      pairId: number;
+      /** The pair as PairSet logs it: positions, ticks, market and version. */
+      pair: string;
+      /** `legPairOf(C, pos)` at the pair's bid and ask positions. */
+      legs: {
+        bid: { bound: boolean; pairId: number };
+        ask: { bound: boolean; pairId: number };
+      };
+    }[];
   }[];
 };
 
@@ -99,8 +129,11 @@ export function stateFromColdStart(
   ) {
     fail('markets, positions or slots missing');
   }
+  if (!Array.isArray(pkg.brokers) || !Array.isArray(pkg.strategies)) {
+    fail('brokers or strategies missing');
+  }
 
-  const state: PoolState = { markets: {} };
+  const state = emptyState();
   for (const m of pkg.markets) {
     if (!isUint(m.marketId, 32) || m.marketId === 0)
       fail(`market id ${m.marketId}`);
@@ -114,6 +147,7 @@ export function stateFromColdStart(
       marketId: m.marketId,
       base: m.base.toLowerCase(),
       quote: m.quote.toLowerCase(),
+      minQuote: 0n,
       proprietary: false,
       currentVersion: m.currentVersion,
       versions: {},
@@ -137,6 +171,7 @@ export function stateFromColdStart(
       if (market.versions[v.version])
         fail(`market ${m.marketId} version ${v.version} twice`);
       market.proprietary = cfg.proprietary;
+      market.minQuote = cfg.minQuote;
       market.versions[v.version] = {
         version: v.version,
         c: toWordHex(c),
@@ -176,6 +211,66 @@ export function stateFromColdStart(
     const key = slotKey(s.maker, s.slot);
     if (ver.slots[key] !== undefined) fail(`slot ${key} twice`);
     setSlotWord(ver, key, BigInt(s.word));
+  }
+
+  for (const b of pkg.brokers) {
+    if (!isAddress(b.broker)) fail(`broker ${b.broker}`);
+    const broker = b.broker.toLowerCase();
+    if (state.clones[broker]) fail(`broker ${broker} twice`);
+    state.clones[broker] = { paused: Boolean(b.paused), seats: {} };
+  }
+  for (const s of pkg.strategies) {
+    if (!isAddress(s.strategy) || !isAddress(s.broker)) {
+      fail(`strategy ${s.strategy}`);
+    }
+    const strategy = s.strategy.toLowerCase();
+    const broker = s.broker.toLowerCase();
+    const clone =
+      state.clones[broker] ?? fail(`strategy ${strategy}: broker not genuine`);
+    if (state.strategies[strategy]) fail(`strategy ${strategy} twice`);
+    const seat = s.seat;
+    if (
+      !seat ||
+      !isUint(seat.expiry, 64) ||
+      !isUint(seat.actions, 16) ||
+      !Array.isArray(seat.markets)
+    ) {
+      fail(`strategy ${strategy} seat`);
+    }
+    clone.seats[strategy] = {
+      expiry: seat.expiry,
+      generation: BigInt(seat.generation),
+      actions: seat.actions,
+      allMarkets: Boolean(seat.allMarkets),
+      retired: !seat.active,
+      markets: Object.fromEntries(seat.markets.map(m => [m, true])),
+    };
+    const pairs: PoolState['strategies'][string]['pairs'] = {};
+    for (const p of s.pairs ?? fail(`strategy ${strategy} pairs`)) {
+      if (!isUint(p.pairId, 32) || !isWord(p.pair))
+        fail(`strategy ${strategy} pair`);
+      if (pairs[p.pairId]) fail(`strategy ${strategy} pair ${p.pairId} twice`);
+      const pair = decodePairWord(BigInt(p.pair));
+      versionOf(pair.marketId, pair.version);
+      pairs[p.pairId] = pair;
+      for (const [pos, leg] of [
+        [pair.bidPos, p.legs?.bid],
+        [pair.askPos, p.legs?.ask],
+      ] as const) {
+        if (!leg) fail(`strategy ${strategy} pair ${p.pairId} legs`);
+        if (leg!.bound) {
+          state.bindings[
+            bindingKey(strategy, pair.marketId, pair.version, pos)
+          ] = leg!.pairId;
+        }
+      }
+    }
+    state.strategies[strategy] = {
+      broker,
+      enabled: Boolean(s.policy?.enabled),
+      minEligibleFilled: BigInt(s.policy?.minEligibleFilled ?? 0),
+      pairs,
+    };
   }
   return state;
 }

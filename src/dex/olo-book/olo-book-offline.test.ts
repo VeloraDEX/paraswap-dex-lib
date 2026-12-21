@@ -11,7 +11,8 @@ import { Network, SwapSide } from '../../constants';
 import { Log, Token } from '../../types';
 import { OloBook } from './olo-book';
 import {
-  applyLog,
+  applyLog as applyLogTo,
+  ReduceContext,
   emptyState,
   oloBookIface,
   OloStateError,
@@ -24,6 +25,13 @@ import { PoolState } from './types';
 import OloRouterABI from '../../abi/olo-book/OloRouter.json';
 
 const BOOK = '0xBF6fF6396D192a8e34F986203E745A95CF34b780';
+const ctx = () =>
+  new ReduceContext({
+    book: BOOK,
+    brokerFactory: '0x2222222222222222222222222222222222222222',
+    flipStrategyFactory: '0x3333333333333333333333333333333333333333',
+  });
+const applyLog = (state: PoolState, l: Log) => applyLogTo(state, l, ctx());
 const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
 const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
 const MAKER = '0x1111111111111111111111111111111111111111';
@@ -184,6 +192,8 @@ describe('OloBook reducer', () => {
       q: 10,
       open: 600_000_000n,
       isBid: false,
+      filled: 400_000_000n,
+      owner: MAKER,
     });
     expect(subOrder(ver.slots[`${MAKER}_5`], 0)!.open).toBe(400n);
     expect(subOrder(ver.slots[`${MAKER}_5`], 1)!.isBid).toBe(true);
@@ -193,6 +203,8 @@ describe('OloBook reducer', () => {
       q: 10,
       open: 200_000_000n,
       isBid: true,
+      filled: 0n,
+      owner: MAKER,
     });
     expect(ver.positions[10]).toBeUndefined();
   });
@@ -263,7 +275,7 @@ describe('OloBook take list', () => {
     expect(asks.map(o => o.order.tick)).toEqual([ASK_TICK, 26_250_100]);
     const bids = consumedOrders(ver, false);
     expect(bids.map(o => o.order.tick)).toEqual([BID_TICK, BID_TICK - 500]);
-    expect(encodeTakeList(asks)).toBe(
+    expect(encodeTakeList(asks).list).toBe(
       '0x' +
         '00' +
         hex(8, 2) +

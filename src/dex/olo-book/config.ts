@@ -1,4 +1,5 @@
 import { DexParams } from './types';
+import { GasModel } from './take-list';
 import { DexConfigMap } from '../../types';
 import { Network } from '../../constants';
 
@@ -8,6 +9,9 @@ import { Network } from '../../constants';
 // refuses it.
 const BOOK = '0xBF6fF6396D192a8e34F986203E745A95CF34b780';
 const ROUTER = '0x7d15464853D6c4F3f26cE7282e1E6EE43D0ac21E';
+// Flip to Make: the factories of Broker clones and of their FlipStrategies.
+const BROKER_FACTORY = '0x65eCb1748277Af5d07047e57e91e46EcDAC27519';
+const FLIP_STRATEGY_FACTORY = '0x5D382f9e70479AC362E5D400B7a9c81dB82462D9';
 // Open Limit Order's cold-start package (cold-start.ts): the book's state at a
 // recent finalized block, so that a cold start replays only the logs after it.
 // When it is unavailable or fails a check, the state is replayed from the
@@ -23,6 +27,8 @@ export const OloBookConfig: DexConfigMap<DexParams> = {
       startBlock: 26_577_164,
       logsBlockRange: 10_000,
       coldStartUrl: COLD_START_URL,
+      brokerFactory: BROKER_FACTORY,
+      flipStrategyFactory: FLIP_STRATEGY_FACTORY,
     },
     [Network.BSC]: {
       book: BOOK,
@@ -30,6 +36,8 @@ export const OloBookConfig: DexConfigMap<DexParams> = {
       startBlock: 137_923_465,
       logsBlockRange: 100_000,
       coldStartUrl: COLD_START_URL,
+      brokerFactory: BROKER_FACTORY,
+      flipStrategyFactory: FLIP_STRATEGY_FACTORY,
     },
     [Network.BASE]: {
       book: BOOK,
@@ -37,6 +45,8 @@ export const OloBookConfig: DexConfigMap<DexParams> = {
       startBlock: 67_210_230,
       logsBlockRange: 100_000,
       coldStartUrl: COLD_START_URL,
+      brokerFactory: BROKER_FACTORY,
+      flipStrategyFactory: FLIP_STRATEGY_FACTORY,
     },
   },
 };
@@ -45,14 +55,30 @@ export const OloBookConfig: DexConfigMap<DexParams> = {
 // docs/OLO_ROUTER.md, "Gas"): a swap of one order costs about 78.8k, each
 // further order about 6.2k; an entry the walk reads without filling it about
 // 2.7k. A batch sub-order after the first of its slot costs less (its slot's
-// word is read once).
-export const GAS = {
+// word is read once). A take with pending flips goes through swapRoute, one
+// FLIPS hop (about 1.7k more), and pays each flip. Measured on Ethereum
+// (eth_estimateGas of swapRoute hops of 1 to 15 flips): the first flip of a
+// strategy about 78k (its strategy, clone and their storage read cold), each
+// further flip of it about 45-55k. A pair moved out of an older version costs
+// about 142k over the take (docs/OLO_ROUTER.md, Gas).
+export const GAS: GasModel = {
   SWAP_BASE: 75_000,
   POOL_FILL: 6_200,
   SUB_FILL_FIRST_OF_SLOT: 6_200,
   SUB_FILL_SAME_SLOT: 2_000,
   ENTRY_READ: 2_700,
+  ROUTE_EXTRA: 1_700,
+  FLIP: { intoResting: 45_000, intoEmpty: 50_000, move: 120_000 },
+  FLIP_STRATEGY: 28_000,
 };
+
+// Pending flips: the probes each flip may take past a busy position (at most
+// 15), the most flips one take runs, and how long before a strategy's seat on
+// its clone expires a flip stops counting (a transaction lands after it is
+// priced).
+export const FLIP_PROBES = 4;
+export const MAX_FLIPS = 16;
+export const SEAT_EXPIRY_MARGIN_S = 600;
 
 // Orders listed after the last one the quote fills, in case the front ones
 // move before the transaction lands. A base-mode take never reads them unless

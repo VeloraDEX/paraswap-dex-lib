@@ -1,28 +1,45 @@
 // OloBook's book, rebuilt from its logs: the part of the indexer state machine
-// that pricing needs (the markets, their versions and every live order's tick,
-// q, open units and side).
+// that pricing needs. That is the markets and their versions; every live
+// order's tick, q, open and unclaimed units, side and owner; and, for Flip to
+// Make, the genuine Broker clones (their pause and delegates' seats), their
+// FlipStrategies (policy, live pairs) and each strategy's record of which pair
+// a leg position belongs to.
 //
 // Specification: limitorder-org/v1-periphery, docs/OLO_INDEXING.md: identities
-// and words (sections 1-2), the multicall stream (3.2), the events (4) and the
-// transitions (5.2). Balances, fee pots, history and queue order are not kept:
-// a take's price depends on none of them.
+// and words (sections 1-2), the multicall stream (3.2), the events (4), the
+// transitions (5.2); docs/BROKER_HOSTING.md: Delegates, FlipStrategy. Balances,
+// fee pots, history and queue order are not kept: a take's price depends on
+// none of them.
 import { Interface, LogDescription } from '@ethersproject/abi';
 import { Log } from '../../types';
 import OloBookABI from '../../abi/olo-book/OloBook.json';
-import { Market, MarketVersion, PoolOrder, PoolState } from './types';
+import BrokerABI from '../../abi/olo-book/Broker.json';
+import BrokerFactoryABI from '../../abi/olo-book/BrokerFactory.json';
+import FlipStrategyABI from '../../abi/olo-book/FlipStrategy.json';
+import FlipStrategyFactoryABI from '../../abi/olo-book/FlipStrategyFactory.json';
+import { Market, MarketVersion, PoolOrder, PoolState, Seat } from './types';
 import { toUnits } from './math';
 
 export const oloBookIface = new Interface(OloBookABI);
+export const brokerIface = new Interface(BrokerABI);
+export const brokerFactoryIface = new Interface(BrokerFactoryABI);
+export const strategyIface = new Interface(FlipStrategyABI);
+export const strategyFactoryIface = new Interface(FlipStrategyFactoryABI);
 
 /** A log the state cannot follow: the state must be rebuilt from the chain. */
 export class OloStateError extends Error {}
 
 const M26 = (1n << 26n) - 1n;
 const M30 = (1n << 30n) - 1n;
+const M32 = (1n << 32n) - 1n;
 const M61 = (1n << 61n) - 1n;
+const M64 = (1n << 64n) - 1n;
 const M112 = (1n << 112n) - 1n;
 
 export const toWordHex = (w: bigint) => '0x' + w.toString(16).padStart(64, '0');
+const lower = (a: string) => a.toLowerCase();
+const wordAddress = (w: bigint) =>
+  '0x' + (w & ((1n << 160n) - 1n)).toString(16).padStart(40, '0');
 
 // ----------------------------------------------------------- config words
 
@@ -32,6 +49,7 @@ export function decodeConfig(c: bigint) {
     baseId: Number(c & 0xffffffffn),
     quoteId: Number((c >> 32n) & 0xffffffffn),
     spacing: Number((c >> 64n) & 0x3ffn),
+    minQuote: (c >> 74n) & ((1n << 96n) - 1n),
     proprietary: ((c >> 170n) & 1n) === 1n,
     feePpm: Number((c >> 188n) & 0xfffffn),
     version: Number((c >> 208n) & 0xffffn),
@@ -43,14 +61,23 @@ export function decodeConfig(c: bigint) {
 /** The market key K of a config word: every bit but the tag's. */
 export const keyOf = (c: bigint) => c & ~(((1n << 50n) - 1n) << 174n);
 
-/** The tag a take's params carry (bits 206-255) for a version's C. */
-export const tagCarried = (c: bigint) =>
-  ((c >> 174n) & ((1n << 50n) - 1n)) << 206n;
+/** A version's tag: its C's bits 174-223. */
+export const tagOf = (c: bigint) => (c >> 174n) & ((1n << 50n) - 1n);
 
-// ------------------------------------------------------------ batch words
+/** The tag a take's params carry (bits 206-255) for a version's C. */
+export const tagCarried = (c: bigint) => tagOf(c) << 206n;
+
+// ------------------------------------------------------------ order words
+
+export type SubOrder = {
+  tick: number;
+  q: number;
+  open: bigint;
+  isBid: boolean;
+};
 
 /** Sub-order i of a slot's main word (section 2): undefined when empty. */
-export function subOrder(word: bigint, i: number): PoolOrder | undefined {
+export function subOrder(word: bigint, i: number): SubOrder | undefined {
   const sub = (word >> BigInt(2 + 61 * i)) & M61;
   if (sub === 0n) return undefined;
   return {
@@ -86,16 +113,65 @@ export function decodePositionWord(word: bigint): PoolOrder | undefined {
     tick: Number(word & M26),
     q: Number((word >> 26n) & 0x7fn),
     open,
+    filled,
     isBid: ((word >> 93n) & 1n) === 1n,
+    owner: wordAddress(word >> 96n),
   };
 }
+
+export const sameOrder = (a?: PoolOrder, b?: PoolOrder) =>
+  a === b ||
+  (!!a &&
+    !!b &&
+    a.tick === b.tick &&
+    a.q === b.q &&
+    a.open === b.open &&
+    a.filled === b.filled &&
+    a.isBid === b.isBid &&
+    a.owner === b.owner);
 
 export const slotKey = (maker: string, slot: number) =>
   `${maker.toLowerCase()}_${slot}`;
 
+export const bindingKey = (
+  strategy: string,
+  marketId: number,
+  version: number,
+  pos: number,
+) => `${strategy.toLowerCase()}_${marketId}_${version}_${pos}`;
+
+/** A FlipStrategy's pair word (PairSet, PairCancelled; BROKER_HOSTING.md). */
+export function decodePairWord(w: bigint) {
+  return {
+    bidPos: Number(w & M32),
+    askPos: Number((w >> 32n) & M32),
+    bidTick: Number((w >> 64n) & M26),
+    askTick: Number((w >> 90n) & M26),
+    marketId: Number((w >> 176n) & M32),
+    version: Number((w >> 208n) & 0xffffn),
+  };
+}
+
+/** A Broker's seat word (DelegateAdded): expiry 0-63, generation 64-127, actions 128-143, allMarkets 144. */
+export function decodeSeatWord(w: bigint): Seat {
+  return {
+    expiry: Number(w & M64),
+    generation: (w >> 64n) & M64,
+    actions: Number((w >> 128n) & 0xffffn),
+    allMarkets: ((w >> 144n) & 1n) === 1n,
+    retired: false,
+    markets: {},
+  };
+}
+
 // ------------------------------------------------------------------ state
 
-export const emptyState = (): PoolState => ({ markets: {} });
+export const emptyState = (): PoolState => ({
+  markets: {},
+  clones: {},
+  strategies: {},
+  bindings: {},
+});
 
 /** A copy the reducer may change without touching `state` (states are kept per block for reorgs). */
 export function cloneState(state: PoolState): PoolState {
@@ -111,7 +187,21 @@ export function cloneState(state: PoolState): PoolState {
     }
     markets[id] = { ...m, versions };
   }
-  return { markets };
+  const clones: PoolState['clones'] = {};
+  for (const [a, c] of Object.entries(state.clones)) {
+    const seats: Record<string, Seat> = {};
+    for (const [who, s] of Object.entries(c.seats)) {
+      seats[who] = { ...s, markets: { ...s.markets } };
+    }
+    clones[a] = { paused: c.paused, seats };
+  }
+  const strategies: PoolState['strategies'] = {};
+  for (const [a, s] of Object.entries(state.strategies)) {
+    const pairs: Record<string, any> = {};
+    for (const [id, p] of Object.entries(s.pairs)) pairs[id] = { ...p };
+    strategies[a] = { ...s, pairs };
+  }
+  return { markets, clones, strategies, bindings: { ...state.bindings } };
 }
 
 function versionOf(
@@ -136,38 +226,126 @@ function versionOfWord(state: PoolState, w: bigint): MarketVersion | undefined {
   return ver && BigInt(ver.c) === w ? ver : undefined;
 }
 
-// ------------------------------------------------------------ transitions
+// ---------------------------------------------------------- the reducer
 
 /**
- * Applies one book log to `state` in place (`state` must be a copy the caller
- * owns). Returns false for a log that changes nothing pricing reads. Throws
- * OloStateError for a log the state cannot follow.
+ * What the reducer needs beside the state: the contracts it follows, and what
+ * one transaction carries from log to log (the positions its orders rested in,
+ * which a strategy's PairSet or Flipped then binds to a pair).
  */
-export function applyLog(state: PoolState, log: Readonly<Log>): boolean {
-  let ev: LogDescription;
-  try {
-    ev = oloBookIface.parseLog(log);
-  } catch {
-    return false; // an event pricing does not read
+export class ReduceContext {
+  readonly book: string;
+  readonly brokerFactory: string;
+  readonly flipStrategyFactory: string;
+  /** Clones and strategies the logs created: the caller subscribes to them. */
+  discovered: string[] = [];
+  private tx = '';
+  /** `${marketId}_${version}_${pos}` -> owner, positions an order rested in, in this transaction. */
+  private rested = new Map<string, string>();
+  /** Orders a claim ended in this transaction: a `modify`'s Claimed comes before its Modified, which continues the order. */
+  private ended = new Map<string, PoolOrder>();
+  /** broker -> strategies made for it in this transaction before its BrokerCreated (`createWith`). */
+  orphans = new Map<string, string[]>();
+
+  constructor(a: {
+    book: string;
+    brokerFactory: string;
+    flipStrategyFactory: string;
+  }) {
+    this.book = lower(a.book);
+    this.brokerFactory = lower(a.brokerFactory);
+    this.flipStrategyFactory = lower(a.flipStrategyFactory);
   }
+
+  enter(log: Readonly<Log>) {
+    const tx = `${log.blockNumber}_${log.transactionHash ?? ''}`;
+    if (tx !== this.tx) {
+      this.tx = tx;
+      this.rested.clear();
+      this.ended.clear();
+      this.orphans.clear();
+    }
+  }
+
+  end(marketId: number, version: number, pos: number, order: PoolOrder) {
+    this.ended.set(`${marketId}_${version}_${pos}`, order);
+  }
+
+  endedOrder(marketId: number, version: number, pos: number) {
+    return this.ended.get(`${marketId}_${version}_${pos}`);
+  }
+
+  rest(marketId: number, version: number, pos: number, owner: string) {
+    this.rested.set(`${marketId}_${version}_${pos}`, owner);
+  }
+
+  /** The owner of an order that rested at the position in this transaction, once. */
+  takeRested(marketId: number, version: number, pos: number) {
+    const key = `${marketId}_${version}_${pos}`;
+    const owner = this.rested.get(key);
+    if (owner !== undefined) this.rested.delete(key);
+    return owner;
+  }
+}
+
+/**
+ * Applies one log to `state` in place (`state` must be a copy the caller
+ * owns). Returns false for a log that changes nothing pricing reads. Throws
+ * OloStateError for a book log the state cannot follow.
+ */
+export function applyLog(
+  state: PoolState,
+  log: Readonly<Log>,
+  ctx: ReduceContext,
+): boolean {
+  ctx.enter(log);
+  const from = lower(log.address);
+  if (from === ctx.book) return applyBookLog(state, log, ctx);
+  if (from === ctx.brokerFactory) return applyBrokerFactoryLog(state, log, ctx);
+  if (from === ctx.flipStrategyFactory) {
+    return applyStrategyFactoryLog(state, log, ctx);
+  }
+  if (state.strategies[from]) return applyStrategyLog(state, from, log, ctx);
+  if (state.clones[from]) return applyCloneLog(state, from, log);
+  return false;
+}
+
+const parse = (iface: Interface, log: Readonly<Log>) => {
+  try {
+    return iface.parseLog(log);
+  } catch {
+    return undefined; // an event pricing does not read
+  }
+};
+
+// ------------------------------------------------------------ the book
+
+function applyBookLog(
+  state: PoolState,
+  log: Readonly<Log>,
+  ctx: ReduceContext,
+): boolean {
+  const ev = parse(oloBookIface, log);
+  if (!ev) return false;
   switch (ev.name) {
     case 'MarketListed':
       return onMarketListed(state, ev);
     case 'MarketConfigSet':
       return onMarketConfigSet(state, ev);
     case 'Placed':
+      return onPlaced(state, ev, ctx);
     case 'Modified':
-      return onRest(state, ev.args.packed.toBigInt());
+      return onModified(state, ev.args.packed.toBigInt(), ctx);
     case 'Cancelled':
       return onCancelled(state, ev.args.packed.toBigInt());
     case 'Claimed':
-      return onClaimed(state, ev.args.packed.toBigInt());
+      return onClaimed(state, ev.args.packed.toBigInt(), ctx);
     case 'BatchUpdated':
       return onBatchUpdated(state, ev);
     case 'Take':
       return onTake(state, ev);
     case 'Ops':
-      return onOps(state, ev.args.ops as string);
+      return onOps(state, lower(ev.args.maker), ev.args.ops as string, ctx);
     default:
       return false;
   }
@@ -182,8 +360,9 @@ function onMarketListed(state: PoolState, ev: LogDescription): boolean {
   }
   state.markets[marketId] = {
     marketId,
-    base: (ev.args.base as string).toLowerCase(),
-    quote: (ev.args.quote as string).toLowerCase(),
+    base: lower(ev.args.base as string),
+    quote: lower(ev.args.quote as string),
+    minQuote: cfg.minQuote,
     proprietary: cfg.proprietary,
     currentVersion: 1,
     versions: {
@@ -238,15 +417,44 @@ function decodeMakerPacked(packed: bigint) {
   };
 }
 
-// Placed and Modified: the position holds the order as the event states it
-// (a Modified keeps the side, which its word carries too).
-function onRest(state: PoolState, packed: bigint): boolean {
-  const p = decodeMakerPacked(packed);
-  const ver = versionOf(state, p.marketId, p.version);
-  ver.positions[p.pos] = {
+// Placed: a new order at the position (a fresh owner, no fills).
+function onPlaced(
+  state: PoolState,
+  ev: LogDescription,
+  ctx: ReduceContext,
+): boolean {
+  const p = decodeMakerPacked(ev.args.packed.toBigInt());
+  const owner = lower(ev.args.maker as string);
+  versionOf(state, p.marketId, p.version).positions[p.pos] = {
     tick: p.tick,
     q: p.q,
     open: p.amount / 10n ** BigInt(p.q),
+    filled: 0n,
+    isBid: p.isBid,
+    owner,
+  };
+  ctx.rest(p.marketId, p.version, p.pos, owner);
+  return true;
+}
+
+// Modified: the same order at its new tick and amount, its fills paid.
+function onModified(
+  state: PoolState,
+  packed: bigint,
+  ctx: ReduceContext,
+): boolean {
+  const p = decodeMakerPacked(packed);
+  const ver = versionOf(state, p.marketId, p.version);
+  // a fully filled order modified: its Claimed, just before, ended it for a moment
+  const order =
+    ver.positions[p.pos] ?? ctx.endedOrder(p.marketId, p.version, p.pos);
+  if (!order) throw new OloStateError(`Modified: no order at ${p.pos}`);
+  ver.positions[p.pos] = {
+    ...order,
+    tick: p.tick,
+    q: p.q,
+    open: p.amount / 10n ** BigInt(p.q),
+    filled: 0n,
     isBid: p.isBid,
   };
   return true;
@@ -258,16 +466,25 @@ function onCancelled(state: PoolState, packed: bigint): boolean {
   return true;
 }
 
-// A claim ends an order with nothing open; one with open units rests on.
-function onClaimed(state: PoolState, packed: bigint): boolean {
+// Claimed: the fills paid; an order with nothing open ends.
+function onClaimed(
+  state: PoolState,
+  packed: bigint,
+  ctx: ReduceContext,
+): boolean {
   const p = decodeMakerPacked(packed);
-  return endIfFilled(versionOf(state, p.marketId, p.version), p.pos);
+  const ver = versionOf(state, p.marketId, p.version);
+  const order = ver.positions[p.pos];
+  if (order) ctx.end(p.marketId, p.version, p.pos, order);
+  claimPosition(ver, p.pos);
+  return true;
 }
 
-function endIfFilled(ver: MarketVersion, pos: number): boolean {
-  if (ver.positions[pos]?.open !== 0n) return false;
-  delete ver.positions[pos];
-  return true;
+function claimPosition(ver: MarketVersion, pos: number) {
+  const order = ver.positions[pos];
+  if (!order) return;
+  if (order.open === 0n) delete ver.positions[pos];
+  else ver.positions[pos] = { ...order, filled: 0n };
 }
 
 // BatchUpdated: the event's word is the slot's main word after the call.
@@ -328,8 +545,12 @@ function onTake(state: PoolState, ev: LogDescription): boolean {
         ) {
           throw new OloStateError(`Take: pool fill at ${pos}`);
         }
-        // a fully filled order stays until its claim or cancel ends it
-        ver.positions[pos] = { ...order, open: order.open - units };
+        // a filled order stays, its fills unclaimed, until a claim or cancel ends it
+        ver.positions[pos] = {
+          ...order,
+          open: order.open - units,
+          filled: order.filled + units,
+        };
         base += units * 10n ** BigInt(q);
         records++;
       }
@@ -369,7 +590,12 @@ function onTake(state: PoolState, ev: LogDescription): boolean {
 
 // Ops: a maker's multicall stream (section 3.2), applied op by op; its TAKE
 // ops' own Take events came first and were applied as they came.
-function onOps(state: PoolState, opsHex: string): boolean {
+function onOps(
+  state: PoolState,
+  maker: string,
+  opsHex: string,
+  ctx: ReduceContext,
+): boolean {
   const b = hexToBytes(opsHex);
   if (b.length < 1) throw new OloStateError('Ops: empty');
   const nM = b[0];
@@ -393,13 +619,22 @@ function onOps(state: PoolState, opsHex: string): boolean {
       case 0x01: {
         // PLACE: c u8 | tick u32 | side u8 | amount u112 | pos u32
         need(25);
-        const ver = version(b[at + 1]);
+        const c = b[at + 1];
+        const ver = version(c);
         const tick = readUint(b, at + 2, 4);
         const side = b[at + 6];
         const amount = readBig(b, at + 7, 14);
         const pos = readUint(b, at + 21, 4);
         const { units, q } = toUnits(amount);
-        ver.positions[pos] = { tick, q, open: units, isBid: (side & 1) === 1 };
+        ver.positions[pos] = {
+          tick,
+          q,
+          open: units,
+          filled: 0n,
+          isBid: (side & 1) === 1,
+          owner: maker,
+        };
+        ctx.rest(Number(BigInt(ver.c) >> 224n), ver.version, pos, maker);
         at += 25;
         break;
       }
@@ -411,9 +646,9 @@ function onOps(state: PoolState, opsHex: string): boolean {
         break;
       }
       case 0x03:
-        // CLAIM: ends an order with nothing open
+        // CLAIM: the fills paid; an order with nothing open ends
         need(6);
-        endIfFilled(version(b[at + 1]), readUint(b, at + 2, 4));
+        claimPosition(version(b[at + 1]), readUint(b, at + 2, 4));
         at += 6;
         break;
       case 0x04: {
@@ -424,9 +659,9 @@ function onOps(state: PoolState, opsHex: string): boolean {
         const order = ver.positions[pos];
         const tick = readUint(b, at + 6, 4);
         const { units, q } = toUnits(readBig(b, at + 10, 14));
-        // the side is not in the stream: it is the live order's
+        // the side and owner are not in the stream: they are the live order's
         if (!order) throw new OloStateError(`Ops: MODIFY of position ${pos}`);
-        ver.positions[pos] = { tick, q, open: units, isBid: order.isBid };
+        ver.positions[pos] = { ...order, tick, q, open: units, filled: 0n };
         at += 24;
         break;
       }
@@ -446,6 +681,222 @@ function onOps(state: PoolState, opsHex: string): boolean {
     }
   }
   return true;
+}
+
+// ------------------------------------------------------- Flip to Make
+
+// BrokerCreated: a genuine clone, followed from its creation.
+function applyBrokerFactoryLog(
+  state: PoolState,
+  log: Readonly<Log>,
+  ctx: ReduceContext,
+): boolean {
+  const ev = parse(brokerFactoryIface, log);
+  if (ev?.name !== 'BrokerCreated') return false;
+  const broker = lower(ev.args.broker as string);
+  if (!state.clones[broker]) {
+    state.clones[broker] = { paused: false, seats: {} };
+    ctx.discovered.push(broker);
+  }
+  // a strategy `createWith` made for this clone before the clone was logged
+  for (const strategy of ctx.orphans.get(broker) ?? []) {
+    addStrategy(state, ctx, broker, strategy);
+  }
+  ctx.orphans.delete(broker);
+  return true;
+}
+
+function addStrategy(
+  state: PoolState,
+  ctx: ReduceContext,
+  broker: string,
+  strategy: string,
+) {
+  if (state.strategies[strategy]) return;
+  state.strategies[strategy] = {
+    broker,
+    enabled: false,
+    minEligibleFilled: 0n,
+    pairs: {},
+  };
+  ctx.discovered.push(strategy);
+}
+
+// StrategyCreated: a strategy counts only for a genuine clone (the factory
+// accepts any contract claiming to be one). Its policy starts off; PolicySet
+// sets it.
+function applyStrategyFactoryLog(
+  state: PoolState,
+  log: Readonly<Log>,
+  ctx: ReduceContext,
+): boolean {
+  const ev = parse(strategyFactoryIface, log);
+  if (ev?.name !== 'StrategyCreated') return false;
+  const broker = lower(ev.args.broker as string);
+  const strategy = lower(ev.args.strategy as string);
+  if (!state.clones[broker]) {
+    // the clone's BrokerCreated may follow in this transaction (`createWith`)
+    ctx.orphans.set(broker, [...(ctx.orphans.get(broker) ?? []), strategy]);
+    return false;
+  }
+  if (state.strategies[strategy]) return false;
+  addStrategy(state, ctx, broker, strategy);
+  return true;
+}
+
+function applyStrategyLog(
+  state: PoolState,
+  strategy: string,
+  log: Readonly<Log>,
+  ctx: ReduceContext,
+): boolean {
+  const ev = parse(strategyIface, log);
+  if (!ev) return false;
+  const s = state.strategies[strategy];
+  switch (ev.name) {
+    case 'PolicySet': {
+      const p = ev.args.policy;
+      s.enabled = Boolean(p.enabled ?? p[0]);
+      s.minEligibleFilled = BigInt((p.minEligibleFilled ?? p[1]).toString());
+      return true;
+    }
+    case 'PairSet': {
+      const pairId = Number(ev.args.pairId);
+      const pair = decodePairWord(ev.args.pair.toBigInt());
+      s.pairs[pairId] = pair;
+      // a leg the strategy rested in this transaction is the pair's from now on
+      bindIfRested(
+        state,
+        ctx,
+        strategy,
+        pairId,
+        pair.marketId,
+        pair.version,
+        pair.bidPos,
+        true,
+        pair.bidTick,
+      );
+      bindIfRested(
+        state,
+        ctx,
+        strategy,
+        pairId,
+        pair.marketId,
+        pair.version,
+        pair.askPos,
+        false,
+        pair.askTick,
+      );
+      return true;
+    }
+    case 'PairCancelled':
+      delete s.pairs[Number(ev.args.pairId)];
+      return true;
+    case 'Flipped': {
+      // leg: tick 0-25 | bid 26 | stored 27-138 | pos 144-175 | marketId 176-207 | version 208-223
+      const leg: bigint = ev.args.leg.toBigInt();
+      bindIfRested(
+        state,
+        ctx,
+        strategy,
+        Number(ev.args.pairId),
+        Number((leg >> 176n) & M32),
+        Number((leg >> 208n) & 0xffffn),
+        Number((leg >> 144n) & M32),
+        ((leg >> 26n) & 1n) === 1n,
+        Number(leg & M26),
+      );
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * The strategy's record (`legPairOf`): a position where the clone's order rested
+ * in this transaction, on the leg's side at its tick, binds to the pair (the
+ * strategy writes it wherever it rests a leg: hosting, amending, a flip, a move).
+ */
+function bindIfRested(
+  state: PoolState,
+  ctx: ReduceContext,
+  strategy: string,
+  pairId: number,
+  marketId: number,
+  version: number,
+  pos: number,
+  isBid: boolean,
+  tick: number,
+) {
+  const broker = state.strategies[strategy].broker;
+  const owner = ctx.takeRested(marketId, version, pos);
+  if (owner === undefined) return;
+  const order = state.markets[marketId]?.versions[version]?.positions[pos];
+  if (
+    owner === broker &&
+    order &&
+    order.owner === broker &&
+    order.isBid === isBid &&
+    order.tick === tick
+  ) {
+    state.bindings[bindingKey(strategy, marketId, version, pos)] = pairId;
+  } else {
+    // not this leg: the position stays available to a later log of the transaction
+    ctx.rest(marketId, version, pos, owner);
+  }
+}
+
+function applyCloneLog(
+  state: PoolState,
+  clone: string,
+  log: Readonly<Log>,
+): boolean {
+  const ev = parse(brokerIface, log);
+  if (!ev) return false;
+  const c = state.clones[clone];
+  const who = ev.args.who ? lower(ev.args.who as string) : '';
+  switch (ev.name) {
+    case 'PausedSet':
+      c.paused = Boolean(ev.args.paused);
+      return true;
+    case 'DelegateAdded':
+      c.seats[who] = decodeSeatWord(ev.args.seat.toBigInt());
+      return true;
+    case 'DelegateUpdated': {
+      const seat = c.seats[who];
+      if (!seat) return false;
+      c.seats[who] = {
+        ...seat,
+        allMarkets: Boolean(ev.args.allMarkets),
+        actions: Number(ev.args.actions),
+        expiry: Number(ev.args.expiry),
+      };
+      return true;
+    }
+    case 'DelegateRetired': {
+      const seat = c.seats[who];
+      if (!seat || seat.generation !== BigInt(ev.args.generation.toString()))
+        return false;
+      c.seats[who] = { ...seat, retired: true };
+      return true;
+    }
+    case 'MarketPermission': {
+      const seat = c.seats[who];
+      if (!seat || seat.generation !== BigInt(ev.args.generation.toString()))
+        return false;
+      c.seats[who] = {
+        ...seat,
+        markets: {
+          ...seat.markets,
+          [Number(ev.args.marketId)]: Boolean(ev.args.allowed),
+        },
+      };
+      return true;
+    }
+    default:
+      return false;
+  }
 }
 
 // ------------------------------------------------------------------ bytes

@@ -76,6 +76,8 @@ const pkg = (over: Partial<ColdStartPackage> = {}): ColdStartPackage => ({
       set: toWordHex(1n << 255n),
     },
   ],
+  brokers: [],
+  strategies: [],
   ...over,
 });
 
@@ -94,6 +96,8 @@ describe('OloBook cold-start package', () => {
       q: 10,
       open: 100_000_000n,
       isBid: false,
+      filled: 0n,
+      owner: MAKER,
     });
     expect(m.versions[2].slots[`${MAKER}_5`]).toBe(SLOT);
   });
@@ -162,8 +166,12 @@ function fakeHelper(chain: Chain) {
     provider: {
       getBlockNumber: async () => chain.head,
       getBlock: async (n: number) => ({ number: n, hash: chain.blockHash }),
-      getLogs: async ({ fromBlock, toBlock }: any) => {
-        chain.logsAsked.push([fromBlock, toBlock]);
+      send: async (method: string, args: any[]) => {
+        if (method !== 'eth_getLogs') throw new Error(method);
+        chain.logsAsked.push([
+          Number(args[0].fromBlock),
+          Number(args[0].toBlock),
+        ]);
         return [];
       },
     },
@@ -199,6 +207,8 @@ const params: DexParams = {
   startBlock: 10,
   logsBlockRange: 1_000,
   coldStartUrl: 'https://example.invalid/v1/{chainId}/coldstart/latest',
+  brokerFactory: '0x2222222222222222222222222222222222222222',
+  flipStrategyFactory: '0x3333333333333333333333333333333333333333',
 };
 
 function chainMatchingPackage(): Chain {

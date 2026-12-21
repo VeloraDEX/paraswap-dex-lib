@@ -1,0 +1,584 @@
+// Offline tests of Flip to Make: the reducer's clone, strategy and factory
+// events, the flip replayed on the state (limitorder-org/v1-periphery,
+// docs/BROKER_HOSTING.md, FlipStrategy), pending flips priced as orders and
+// the router FLIPS hop getDexParam builds (docs/OLO_ROUTER.md, Flips).
+process.env.HTTP_PROVIDER_1 =
+  process.env.HTTP_PROVIDER_1 || 'http://127.0.0.1:1';
+
+import { Interface } from '@ethersproject/abi';
+import { DummyDexHelper } from '../../dex-helper/index';
+import { Network, SwapSide } from '../../constants';
+import { Log } from '../../types';
+import { OloBook } from './olo-book';
+import {
+  applyLog,
+  bindingKey,
+  brokerFactoryIface,
+  brokerIface,
+  emptyState,
+  oloBookIface,
+  ReduceContext,
+  strategyFactoryIface,
+  strategyIface,
+} from './book-state';
+import { bidAmount, simulateFlip, storedOf } from './flip';
+import { quoteDown } from './math';
+import { PoolState } from './types';
+import OloRouterABI from '../../abi/olo-book/OloRouter.json';
+
+const BOOK = '0xBF6fF6396D192a8e34F986203E745A95CF34b780';
+const BF = '0x65eCb1748277Af5d07047e57e91e46EcDAC27519';
+const SF = '0x5D382f9e70479AC362E5D400B7a9c81dB82462D9';
+const CLONE = '0x4444444444444444444444444444444444444444';
+const STRATEGY = '0x5555555555555555555555555555555555555555';
+const OWNER = '0x6666666666666666666666666666666666666666';
+const TAKER = '0x7777777777777777777777777777777777777777';
+const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+
+// market 2 (WETH/USDC-like, 6 sig figs, minQuote 1e6), version 1 at 500 ppm
+const C1 =
+  1n |
+  (2n << 32n) |
+  (1n << 64n) |
+  (1_000_000n << 74n) |
+  (500n << 188n) |
+  (1n << 208n) |
+  (2n << 224n);
+const BID_TICK = 26_200_000; // P 2.0e-9: 2,000 USDC per WETH
+const ASK_TICK = 26_250_000; // P 2.5e-9: 2,500 USDC per WETH
+
+let logIndex = 0;
+let tx = 1;
+function log(
+  address: string,
+  iface: Interface,
+  name: string,
+  args: any[],
+  newTx = false,
+): Log {
+  if (newTx) tx++;
+  const { topics, data } = iface.encodeEventLog(iface.getEvent(name), args);
+  return {
+    address,
+    topics,
+    data,
+    blockNumber: 1,
+    logIndex: logIndex++,
+    transactionHash: '0x' + tx.toString(16).padStart(64, '0'),
+  } as any;
+}
+const book = (name: string, args: any[], newTx = false) =>
+  log(BOOK, oloBookIface, name, args, newTx);
+
+const packed = (o: {
+  tick: number;
+  isBid: boolean;
+  q: number;
+  amount: bigint;
+  pos: number;
+}) =>
+  BigInt(o.tick) |
+  (BigInt(o.isBid) << 26n) |
+  (BigInt(o.q) << 27n) |
+  (o.amount << 32n) |
+  (BigInt(o.pos) << 144n) |
+  (1n << 176n) |
+  (2n << 192n);
+const pairWord = (bidPos: number, askPos: number) =>
+  BigInt(bidPos) |
+  (BigInt(askPos) << 32n) |
+  (BigInt(BID_TICK) << 64n) |
+  (BigInt(ASK_TICK) << 90n) |
+  (2n << 176n) |
+  (1n << 208n);
+// a seat word: expiry 0-63 | generation 64-127 | actions 128-143 | allMarkets 144
+const seat = (expiry: number, actions: number, allMarkets: boolean) =>
+  BigInt(expiry) |
+  (1n << 64n) |
+  (BigInt(actions) << 128n) |
+  (BigInt(allMarkets) << 144n);
+
+const FAR = 4_000_000_000;
+
+/** A clone and its strategy made in one transaction (createWith), a pair hosted with both legs. */
+function hosted(): { state: PoolState; ctx: ReduceContext } {
+  const state = emptyState();
+  const ctx = new ReduceContext({
+    book: BOOK,
+    brokerFactory: BF,
+    flipStrategyFactory: SF,
+  });
+  const apply = (l: Log) => applyLog(state, l, ctx);
+  apply(book('MarketListed', [2, WETH, USDC, C1], true));
+  // createWith: the strategy is made, then the clone is logged (the clone's
+  // own logs of its creation the pool applies on discovering it; here after)
+  apply(
+    log(
+      SF,
+      strategyFactoryIface,
+      'StrategyCreated',
+      [OWNER, CLONE, STRATEGY],
+      true,
+    ),
+  );
+  apply(log(BF, brokerFactoryIface, 'BrokerCreated', [OWNER, CLONE]));
+  apply(
+    log(CLONE, brokerIface, 'DelegateAdded', [STRATEGY, seat(FAR, 15, true)]),
+  );
+  apply(log(STRATEGY, strategyIface, 'PolicySet', [[true, 0n]]));
+  // hostPairs: the legs placed through the clone, then PairSet binds them
+  apply(
+    book(
+      'Placed',
+      [
+        CLONE,
+        packed({
+          tick: BID_TICK,
+          isBid: true,
+          q: 10,
+          amount: 10n ** 18n,
+          pos: 10,
+        }),
+      ],
+      true,
+    ),
+  );
+  apply(
+    book('Placed', [
+      CLONE,
+      packed({
+        tick: ASK_TICK,
+        isBid: false,
+        q: 10,
+        amount: 10n ** 18n,
+        pos: 11,
+      }),
+    ]),
+  );
+  apply(log(STRATEGY, strategyIface, 'PairSet', [0, pairWord(10, 11)]));
+  return { state, ctx };
+}
+
+/** A taker's buy of `units` (q 10) of the pair's ask at position 11. */
+function takeAsk(state: PoolState, ctx: ReduceContext, units: number) {
+  const fills =
+    '0x00' +
+    (9).toString(16).padStart(6, '0') +
+    '0000000b' +
+    '0a' +
+    units.toString(16).padStart(8, '0');
+  applyLog(
+    state,
+    book(
+      'Take',
+      [
+        (2n << 16n) | 1n,
+        TAKER,
+        1n | (1n << 8n),
+        BigInt(units) * 10n ** 10n,
+        0n,
+        0n,
+        fills,
+      ],
+      true,
+    ),
+    ctx,
+  );
+}
+
+describe('OloBook Flip to Make state', () => {
+  it('registers a createWith strategy, its seat, policy and leg records', () => {
+    const { state, ctx } = hosted();
+    const s = state.strategies[STRATEGY.toLowerCase()];
+    expect(s).toBeDefined();
+    expect(s.broker).toBe(CLONE.toLowerCase());
+    expect(s.enabled).toBe(true);
+    expect(s.pairs[0]).toEqual({
+      marketId: 2,
+      version: 1,
+      bidPos: 10,
+      askPos: 11,
+      bidTick: BID_TICK,
+      askTick: ASK_TICK,
+    });
+    expect(
+      state.clones[CLONE.toLowerCase()].seats[STRATEGY.toLowerCase()].actions,
+    ).toBe(15);
+    expect(state.bindings[bindingKey(STRATEGY, 2, 1, 10)]).toBe(0);
+    expect(state.bindings[bindingKey(STRATEGY, 2, 1, 11)]).toBe(0);
+    expect(ctx.discovered.map(a => a.toLowerCase()).sort()).toEqual(
+      [CLONE.toLowerCase(), STRATEGY.toLowerCase()].sort(),
+    );
+  });
+
+  it('ignores a strategy whose clone the factory did not make', () => {
+    const state = emptyState();
+    const ctx = new ReduceContext({
+      book: BOOK,
+      brokerFactory: BF,
+      flipStrategyFactory: SF,
+    });
+    applyLog(
+      state,
+      log(
+        SF,
+        strategyFactoryIface,
+        'StrategyCreated',
+        [OWNER, CLONE, STRATEGY],
+        true,
+      ),
+      ctx,
+    );
+    applyLog(
+      state,
+      log(BF, brokerFactoryIface, 'BrokerCreated', [OWNER, OWNER], false),
+      ctx,
+    );
+    expect(state.strategies).toEqual({});
+  });
+
+  it('does not bind an order the clone did not rest in the transaction', () => {
+    const { state, ctx } = hosted();
+    // an amend in a later transaction names the same positions: nothing new rested
+    delete state.bindings[bindingKey(STRATEGY, 2, 1, 10)];
+    applyLog(
+      state,
+      log(STRATEGY, strategyIface, 'PairSet', [0, pairWord(10, 11)], true),
+      ctx,
+    );
+    expect(state.bindings[bindingKey(STRATEGY, 2, 1, 10)]).toBeUndefined();
+  });
+});
+
+describe('OloBook flip', () => {
+  const now = 1_000;
+
+  it('flips a filled ask into the resting bid: the largest bid its proceeds and the bid escrow', () => {
+    const { state, ctx } = hosted();
+    takeAsk(state, ctx, 40_000_000); // 0.4e18 of the ask sold
+    const out = simulateFlip(state, STRATEGY.toLowerCase(), 0, 4, now)!;
+    expect(out.kind).toBe('intoResting');
+    expect(out.rest).toEqual({ pos: 10, isBid: true });
+    const proceeds = quoteDown(4n * 10n ** 17n, ASK_TICK);
+    const expected = storedOf(
+      bidAmount(proceeds + quoteDown(10n ** 18n, BID_TICK), BID_TICK),
+    );
+    expect(out.bid!.order.open * 10n ** BigInt(out.bid!.order.q)).toBe(
+      expected,
+    );
+    // 1e18 resting plus 0.4e18 x 2.5/2.0 = 0.5e18
+    expect(expected).toBe(15n * 10n ** 17n);
+  });
+
+  it('rests an empty leg again at its position', () => {
+    const { state, ctx } = hosted();
+    takeAsk(state, ctx, 100_000_000); // the whole ask
+    // the bid was cancelled through the clone: the leg is empty
+    applyLog(
+      state,
+      book(
+        'Cancelled',
+        [
+          CLONE,
+          packed({
+            tick: BID_TICK,
+            isBid: true,
+            q: 10,
+            amount: 10n ** 18n,
+            pos: 10,
+          }),
+        ],
+        true,
+      ),
+      ctx,
+    );
+    const out = simulateFlip(state, STRATEGY.toLowerCase(), 0, 4, now)!;
+    expect(out.kind).toBe('intoEmpty');
+    expect(out.bid!.pos).toBe(10);
+    expect(out.bid!.order.open * 10n ** BigInt(out.bid!.order.q)).toBe(
+      storedOf(bidAmount(quoteDown(10n ** 18n, ASK_TICK), BID_TICK)),
+    );
+  });
+
+  it('waits while an open leg holds less than the policy minimum', () => {
+    const { state, ctx } = hosted();
+    applyLog(
+      state,
+      log(
+        STRATEGY,
+        strategyIface,
+        'PolicySet',
+        [[true, 5n * 10n ** 17n]],
+        true,
+      ),
+      ctx,
+    );
+    takeAsk(state, ctx, 40_000_000);
+    expect(
+      simulateFlip(state, STRATEGY.toLowerCase(), 0, 4, now),
+    ).toBeUndefined();
+  });
+
+  it('refuses when the clone is paused, the seat expired or lacks an action, or the policy is off', () => {
+    const cases: ((s: PoolState, c: ReduceContext) => void)[] = [
+      (s, c) =>
+        applyLog(s, log(CLONE, brokerIface, 'PausedSet', [true], true), c),
+      (s, c) =>
+        applyLog(
+          s,
+          log(
+            CLONE,
+            brokerIface,
+            'DelegateUpdated',
+            [STRATEGY, true, 15, 500],
+            true,
+          ),
+          c,
+        ),
+      (s, c) =>
+        applyLog(
+          s,
+          log(
+            CLONE,
+            brokerIface,
+            'DelegateUpdated',
+            [STRATEGY, true, 1 | 8, FAR],
+            true,
+          ),
+          c,
+        ),
+      (s, c) =>
+        applyLog(
+          s,
+          log(
+            CLONE,
+            brokerIface,
+            'DelegateUpdated',
+            [STRATEGY, false, 15, FAR],
+            true,
+          ),
+          c,
+        ),
+      (s, c) =>
+        applyLog(
+          s,
+          log(STRATEGY, strategyIface, 'PolicySet', [[false, 0n]], true),
+          c,
+        ),
+    ];
+    for (const change of cases) {
+      const { state, ctx } = hosted();
+      takeAsk(state, ctx, 40_000_000);
+      change(state, ctx);
+      expect(
+        simulateFlip(state, STRATEGY.toLowerCase(), 0, 4, now),
+      ).toBeUndefined();
+    }
+  });
+
+  it('flips under a market allowlist once the market is allowed', () => {
+    const { state, ctx } = hosted();
+    takeAsk(state, ctx, 40_000_000);
+    applyLog(
+      state,
+      log(
+        CLONE,
+        brokerIface,
+        'DelegateUpdated',
+        [STRATEGY, false, 15, FAR],
+        true,
+      ),
+      ctx,
+    );
+    applyLog(
+      state,
+      log(CLONE, brokerIface, 'MarketPermission', [STRATEGY, 1, 2, true]),
+      ctx,
+    );
+    expect(
+      simulateFlip(state, STRATEGY.toLowerCase(), 0, 4, now)?.bid,
+    ).toBeDefined();
+  });
+});
+
+describe('OloBook pending flips priced and built', () => {
+  const dexHelper = new DummyDexHelper(Network.MAINNET);
+  const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+  olo.now = () => 1_000;
+  const weth = { address: WETH, decimals: 18 };
+  const usdc = { address: USDC, decimals: 6 };
+  const router = new Interface(OloRouterABI);
+  const { state, ctx } = hosted();
+  takeAsk(state, ctx, 100_000_000); // the ask sold whole: 2,500 USDC to flip into the bid
+
+  beforeAll(() => {
+    (olo.eventPool as any).setState(state, 100);
+  });
+
+  it('prices a sell into the bid as it will rest after the flip', async () => {
+    const amounts = [0n, 10n ** 18n, 2n * 10n ** 18n, 3n * 10n ** 18n];
+    const prices = (await olo.getPricesVolume(
+      weth,
+      usdc,
+      amounts,
+      SwapSide.SELL,
+      100,
+    ))!;
+    const p = prices[0];
+    // the bid grows from 1e18 to 2.25e18 at 2,000 USDC: 2e18 fills, 3e18 does not
+    expect(p.prices[1]).toBe(2_000_000_000n - 1_000_000n);
+    expect(p.prices[2]).toBe(4_000_000_000n - 2_000_000n);
+    expect(p.prices[3]).toBe(0n);
+    expect(p.data.flips).toEqual([
+      {
+        strategy: STRATEGY.toLowerCase(),
+        pairId: 0,
+        tag: '0x0',
+        probes: 4,
+        entry: 3,
+      },
+    ]);
+    // the flip's gas is in the price's gas
+    expect((p.gasCost as number[])[1]).toBeGreaterThan(75_000 + 50_000);
+  });
+
+  it('builds a swapRoute FLIPS hop the executor inserts the amount into', async () => {
+    const amounts = [0n, 2n * 10n ** 18n];
+    const p = (await olo.getPricesVolume(
+      weth,
+      usdc,
+      amounts,
+      SwapSide.SELL,
+      100,
+    ))![0];
+    const recipient = '0x2222222222222222222222222222222222222222';
+    const param = olo.getDexParam(
+      WETH,
+      USDC,
+      String(2n * 10n ** 18n),
+      '1',
+      recipient,
+      p.data,
+      SwapSide.SELL,
+    );
+    const [amountsWord, dest, hops] = router.decodeFunctionData(
+      'swapRoute',
+      param.exchangeData,
+    );
+    expect(amountsWord.toBigInt()).toBe(2n * 10n ** 18n);
+    expect(param.insertFromAmountPos).toBe(4);
+    expect(BigInt(dest.toString()) & ((1n << 160n) - 1n)).toBe(
+      BigInt(recipient),
+    );
+    const h: string = hops.slice(2);
+    expect(BigInt('0x' + h.slice(0, 64))).toBe(C1);
+    const take = BigInt('0x' + h.slice(64, 128));
+    // a sell, the auto amount, from the payer, to the recipient, with flips
+    expect(take).toBe((1n << 198n) | (1n << 199n) | (1n << 200n));
+    const listLen = parseInt(h.slice(128 + 28, 128 + 32), 16);
+    const list = '0x' + h.slice(160, 160 + 2 * listLen);
+    expect(list).toBe(p.data.list);
+    const flips = h.slice(160 + 2 * listLen);
+    expect(parseInt(flips.slice(0, 2), 16)).toBe(1);
+    expect('0x' + flips.slice(2, 42)).toBe(STRATEGY.toLowerCase());
+    expect(parseInt(flips.slice(42, 50), 16)).toBe(0); // pair id
+    expect(parseInt(flips.slice(58, 60), 16)).toBe(4); // probes
+    // the entry offset names the bid leg's pool entry: its position and tick
+    const entry = parseInt(flips.slice(60, 64), 16);
+    expect(list.slice(2 + 2 * entry, 2 + 2 * (entry + 8))).toBe(
+      (10).toString(16).padStart(8, '0') +
+        BID_TICK.toString(16).padStart(8, '0'),
+    );
+  });
+});
+
+describe('OloBook event pool follows new clones and strategies', () => {
+  it('applies a new clone and strategy logs in order, those of their creation included', async () => {
+    const { OloBookEventPool } = await import('./olo-book-pool');
+    logIndex = 0;
+    // one transaction of createWith and hostPairs, as the chain logs it: the
+    // clone's seat first, the strategy's creation before its clone's
+    const logs = [
+      book('MarketListed', [2, WETH, USDC, C1], true),
+      log(
+        CLONE,
+        brokerIface,
+        'DelegateAdded',
+        [STRATEGY, seat(FAR, 15, true)],
+        true,
+      ),
+      log(SF, strategyFactoryIface, 'StrategyCreated', [
+        OWNER,
+        CLONE,
+        STRATEGY,
+      ]),
+      log(BF, brokerFactoryIface, 'BrokerCreated', [OWNER, CLONE]),
+      log(STRATEGY, strategyIface, 'PolicySet', [[true, 0n]]),
+      book('Placed', [
+        CLONE,
+        packed({
+          tick: BID_TICK,
+          isBid: true,
+          q: 10,
+          amount: 10n ** 18n,
+          pos: 10,
+        }),
+      ]),
+      book('Placed', [
+        CLONE,
+        packed({
+          tick: ASK_TICK,
+          isBid: false,
+          q: 10,
+          amount: 10n ** 18n,
+          pos: 11,
+        }),
+      ]),
+      log(STRATEGY, strategyIface, 'PairSet', [0, pairWord(10, 11)]),
+    ];
+    const asked: string[][] = [];
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const helper: any = {
+      getLogger: () => quiet,
+      provider: {
+        send: async (method: string, args: any[]) => {
+          const want = (args[0].address as string[]).map(a => a.toLowerCase());
+          asked.push(want);
+          return logs
+            .filter(l => want.includes(l.address.toLowerCase()))
+            .map(l => ({
+              ...l,
+              blockNumber: '0x1',
+              logIndex: '0x' + l.logIndex.toString(16),
+            }));
+        },
+      },
+      multiWrapper: {
+        defaultBatchSize: 500,
+        // no chain reads in this test: every read fails and is skipped
+        tryAggregate: async (_: boolean, calls: any[]) =>
+          calls.map(() => ({ success: false, returnData: undefined })),
+      },
+    };
+    const pool = new OloBookEventPool('OloBook', 1, helper, quiet as any, {
+      book: BOOK,
+      router: OWNER,
+      startBlock: 1,
+      logsBlockRange: 10,
+      brokerFactory: BF,
+      flipStrategyFactory: SF,
+    });
+    const state = (await pool.generateState(1)) as PoolState;
+    const strategy = STRATEGY.toLowerCase();
+    expect(state.clones[CLONE.toLowerCase()].seats[strategy].actions).toBe(15);
+    expect(state.strategies[strategy].enabled).toBe(true);
+    expect(state.strategies[strategy].pairs[0]).toBeDefined();
+    expect(state.bindings[bindingKey(STRATEGY, 2, 1, 10)]).toBe(0);
+    expect(pool.addressesSubscribed).toEqual(
+      expect.arrayContaining([CLONE.toLowerCase(), strategy]),
+    );
+    // the first fetch named the book and the factories only; the clone and the strategy were fetched when created
+    expect(asked[0]).toEqual([BOOK, BF, SF].map(a => a.toLowerCase()));
+  });
+});
