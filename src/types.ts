@@ -202,6 +202,12 @@ export type DexExchangeParam = {
   returnAmountPos?: number;
   insertFromAmountPos?: number;
   amountsPacked128?: boolean;
+  // The target reads exchangeData to its last byte and reverts on anything
+  // after it, so the executors must not append token addresses to it. A token
+  // they have to locate must already be in exchangeData, with 12 bytes ahead
+  // of it when it is the dest token; a native token is never located.
+  // Supported for exact input only.
+  strictExchangeData?: boolean;
   permit2Approval?: boolean;
   // Quote expiry (ExchangeTxInfo.deadline) from a preProcessTransaction that
   // getDexParam ran itself. Absent whenever the order build was already present.

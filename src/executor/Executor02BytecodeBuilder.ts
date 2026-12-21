@@ -395,27 +395,38 @@ export class Executor02BytecodeBuilder extends ExecutorBytecodeBuilder<
         ? this.getWETHAddress(exchangeParam)
         : swap.destToken.toLowerCase();
 
-    exchangeData = this.addTokenAddressToCallData(
-      exchangeData,
-      srcTokenAddress,
-    );
+    const { strictExchangeData = false } = exchangeParam;
 
-    if (
-      applyVerticalBranching ||
-      (checkDestTokenBalanceAfterSwap && !dontCheckBalanceAfterSwap)
-    ) {
+    if (!strictExchangeData) {
       exchangeData = this.addTokenAddressToCallData(
         exchangeData,
-        destTokenAddress,
+        srcTokenAddress,
       );
+
+      if (
+        applyVerticalBranching ||
+        (checkDestTokenBalanceAfterSwap && !dontCheckBalanceAfterSwap)
+      ) {
+        exchangeData = this.addTokenAddressToCallData(
+          exchangeData,
+          destTokenAddress,
+        );
+      }
     }
 
     let destTokenPos = 0;
     if (checkDestTokenBalanceAfterSwap && !dontCheckBalanceAfterSwap) {
-      const destTokenAddrIndex = exchangeData
-        .replace('0x', '')
-        .indexOf(destTokenAddress.replace('0x', ''));
-      destTokenPos = (destTokenAddrIndex - 24) / 2;
+      if (strictExchangeData) {
+        destTokenPos = this.findTokenPosInStrictCallData(
+          exchangeData,
+          destTokenAddress,
+        );
+      } else {
+        const destTokenAddrIndex = exchangeData
+          .replace('0x', '')
+          .indexOf(destTokenAddress.replace('0x', ''));
+        destTokenPos = (destTokenAddrIndex - 24) / 2;
+      }
     }
 
     let fromAmountPos = 0;

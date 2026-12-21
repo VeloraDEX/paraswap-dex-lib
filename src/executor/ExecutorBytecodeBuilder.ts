@@ -530,6 +530,29 @@ export abstract class ExecutorBytecodeBuilder<S = {}, D = {}> {
     };
   }
 
+  // Position of the 32 byte word that ends with `tokenAddr`. Nothing can be
+  // appended to strict exchangeData, so the token has to be there already.
+  protected findTokenPosInStrictCallData(
+    callData: string,
+    tokenAddr: Address,
+  ): number {
+    const data = callData.slice(2).toLowerCase();
+    const token = tokenAddr.slice(2).toLowerCase();
+    // An earlier match can start in the first 12 bytes or at a nibble
+    // boundary. Either is unusable as the end of a 32-byte token word.
+    let tokenAddrIndex = data.indexOf(token, 24);
+    while (tokenAddrIndex !== -1 && tokenAddrIndex % 2 !== 0) {
+      tokenAddrIndex = data.indexOf(token, tokenAddrIndex + 1);
+    }
+    if (tokenAddrIndex === -1) {
+      throw new Error(
+        `Token ${tokenAddr} cannot be located in strict exchangeData`,
+      );
+    }
+
+    return (tokenAddrIndex - 24) / 2;
+  }
+
   addTokenAddressToCallData(callData: string, tokenAddr: Address): string {
     const isTokenInCallData = callData
       .replace('0x', '')
