@@ -129,14 +129,12 @@ describe('EkuboLimitOrders integration, Ethereum', () => {
     it('finds the book of ETH and USDC', async () => {
       await dex.initializePricing(PINNED_BLOCK);
 
-      for (const [src, dest] of [
-        [USDC, ETH],
-        [ETH, USDC],
-      ]) {
-        expect(
-          await dex.getPoolIdentifiers(src, dest, SwapSide.SELL, PINNED_BLOCK),
-        ).toEqual([POOL]);
-      }
+      expect(
+        await dex.getPoolIdentifiers(USDC, ETH, SwapSide.SELL, PINNED_BLOCK),
+      ).toEqual([POOL]);
+      expect(
+        await dex.getPoolIdentifiers(ETH, USDC, SwapSide.SELL, PINNED_BLOCK),
+      ).toEqual([]);
     });
 
     it('quotes USDC for ETH as the contract does', async () => {

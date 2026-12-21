@@ -422,6 +422,33 @@ describe('EkuboLimitOrders storage', () => {
 describe('EkuboLimitOrders route', () => {
   const recipient = '0x1111111111111111111111111111111111111111';
 
+  it('rejects values that would change direction or wrap during packing', () => {
+    const route = {
+      token0: ETH,
+      token1: USDC,
+      isToken1: true,
+      amount: TAKEN_USDC,
+      startLevel: LEVEL,
+      limitLevel: LEVEL,
+      recipient,
+    };
+    for (const amount of [-1n, 0n, 1n << 127n, (1n << 128n) + 1n]) {
+      expect(() => encodeTakeRoute({ ...route, amount })).toThrow('int128');
+    }
+    expect(() => encodeTakeRoute({ ...route, startLevel: LEVEL + 1 })).toThrow(
+      'take window',
+    );
+    expect(() =>
+      encodeTakeRoute({ ...route, limitLevel: MAX_LEVEL + 1 }),
+    ).toThrow('take window');
+    expect(() => encodeTakeRoute({ ...route, token1: ETH })).toThrow(
+      'Unsorted',
+    );
+    expect(() =>
+      encodeTakeRoute({ ...route, recipient: recipient + '00' }),
+    ).toThrow('address');
+  });
+
   it('encodes an exact input of token1 for the router', () => {
     const route = encodeTakeRoute({
       token0: ETH,

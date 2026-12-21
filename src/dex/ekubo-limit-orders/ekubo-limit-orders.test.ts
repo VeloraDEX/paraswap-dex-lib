@@ -65,8 +65,16 @@ function setup(state: LimitOrdersState | null = ethUsdc({ [LEVEL]: SIZE })) {
 
 describe('EkuboLimitOrders', () => {
   describe('getPoolIdentifiers', () => {
+    it('does not discover books for unsupported exact-output swaps', async () => {
+      const { dex, generateState } = setup(null);
+      expect(
+        await dex.getPoolIdentifiers(USDC, ETH, SwapSide.BUY, BLOCK),
+      ).toEqual([]);
+      expect(generateState).not.toHaveBeenCalled();
+    });
+
     it('names the book of a pair, whichever token is sold', async () => {
-      const { dex } = setup();
+      const { dex } = setup(ethUsdc({ [LEVEL]: SIZE }, { [LEVEL - 1]: 100n }));
 
       expect(
         await dex.getPoolIdentifiers(USDC, ETH, SwapSide.SELL, BLOCK),
@@ -74,6 +82,17 @@ describe('EkuboLimitOrders', () => {
       expect(
         await dex.getPoolIdentifiers(ETH, USDC, SwapSide.SELL, BLOCK),
       ).toEqual([POOL]);
+    });
+
+    it('omits an empty side from discovery', async () => {
+      const { dex } = setup();
+      expect(
+        await dex.getPoolIdentifiers(ETH, USDC, SwapSide.SELL, BLOCK),
+      ).toEqual([]);
+      const empty = setup(ethUsdc({})).dex;
+      expect(
+        await empty.getPoolIdentifiers(USDC, ETH, SwapSide.SELL, BLOCK),
+      ).toEqual([]);
     });
 
     it('names nothing for a pair without a book', async () => {
@@ -225,6 +244,26 @@ describe('EkuboLimitOrders', () => {
   });
 
   describe('state older than the block asked for', () => {
+    it('coalesces newer blocks into one follow-up read without returning stale quotes', async () => {
+      const { dex, generateState } = setup(null);
+      let release!: (state: LimitOrdersState) => void;
+      generateState
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              release = resolve;
+            }),
+        )
+        .mockResolvedValue(ethUsdc({}));
+      const requests = [1, 2, 4, 3].map(offset =>
+        dex.getPoolIdentifiers(USDC, ETH, SwapSide.SELL, BLOCK + offset),
+      );
+      expect(generateState).toHaveBeenCalledTimes(1);
+      release(ethUsdc({ [LEVEL]: SIZE }));
+      expect(await Promise.all(requests)).toEqual([[POOL], [], [], []]);
+      expect(generateState.mock.calls).toEqual([[BLOCK + 1], [BLOCK + 4]]);
+    });
+
     it('reads the books once for all amounts and all waiting requests', async () => {
       const { dex, generateState } = setup();
       generateState.mockReset();
@@ -329,6 +368,26 @@ describe('EkuboLimitOrders', () => {
       expect(param.exchangeData.slice(2 + 2 * 78, 2 + 2 * 94)).toEqual(
         '000000000000000000000000000f4627',
       );
+    });
+
+    it('rejects book data for the wrong swap direction or pair', () => {
+      const { dex } = setup();
+      for (const [src, dest] of [
+        [ETH, USDC],
+        [USDT, ETH],
+      ]) {
+        expect(() =>
+          dex.getDexParam(
+            src.address,
+            dest.address,
+            '1000999',
+            '1',
+            RECIPIENT,
+            data,
+            SwapSide.SELL,
+          ),
+        ).toThrow('book tokens');
+      }
     });
 
     it('builds no exact output', () => {

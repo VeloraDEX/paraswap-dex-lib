@@ -65,6 +65,7 @@ export class EkuboLimitOrders
 
   private pendingState?: {
     blockNumber: number;
+    nextBlock: number;
     state: Promise<DeepReadonly<LimitOrdersState>>;
   };
 
@@ -118,30 +119,34 @@ export class EkuboLimitOrders
     const tracked = this.books.getState(blockNumber);
     if (tracked) return tracked;
 
-    // one read serves every request that waits for the same block
-    if (!this.pendingState || this.pendingState.blockNumber < blockNumber) {
-      const state = this.books.generateState(blockNumber).then(generated => {
-        this.books.setState(generated, blockNumber);
-        return generated;
-      });
-      const pending = { blockNumber, state };
-      this.pendingState = pending;
-      state
-        .catch(() => {})
-        .finally(() => {
-          if (this.pendingState === pending) this.pendingState = undefined;
-        });
+    // Only one full scan at a time. Requests for newer blocks share one
+    // follow-up scan at the highest block requested while the scan ran.
+    while (this.pendingState) {
+      const pending = this.pendingState;
+      if (pending.blockNumber >= blockNumber) return pending.state;
+      pending.nextBlock = Math.max(blockNumber, pending.nextBlock);
+      await pending.state;
+      blockNumber = pending.nextBlock;
     }
 
-    return this.pendingState.state;
+    const state = this.books.generateState(blockNumber);
+    this.pendingState = { blockNumber, nextBlock: blockNumber, state };
+    try {
+      const generated = await state;
+      this.books.setState(generated, blockNumber);
+      return generated;
+    } finally {
+      this.pendingState = undefined;
+    }
   }
 
   public async getPoolIdentifiers(
     srcToken: Token,
     destToken: Token,
-    _side: SwapSide,
+    side: SwapSide,
     blockNumber: number,
   ): Promise<string[]> {
+    if (side !== SwapSide.SELL) return [];
     const tokens = this.sortTokens(srcToken, destToken);
     if (!tokens) return [];
 
@@ -152,7 +157,13 @@ export class EkuboLimitOrders
       this.logger.error(`${this.dexKey}: failed to read the books`, e);
       return [];
     }
-    if (!state.books[bookKey(tokens.token0, tokens.token1)]) return [];
+    const book = state.books[bookKey(tokens.token0, tokens.token1)];
+    if (
+      !book ||
+      !Object.keys(tokens.srcIsToken1 ? book.asks : book.bids).length
+    ) {
+      return [];
+    }
 
     return [this.poolIdentifier(tokens.token0, tokens.token1)];
   }
@@ -175,7 +186,7 @@ export class EkuboLimitOrders
     // Exact output is not offered. Executor03 appends the addresses of both
     // tokens to the calldata of a swap, the marker of a native token included,
     // and the router rejects calldata with bytes after the route.
-    if (side === SwapSide.BUY) return null;
+    if (side !== SwapSide.SELL) return null;
 
     let state: DeepReadonly<LimitOrdersState>;
     try {
@@ -243,16 +254,27 @@ export class EkuboLimitOrders
   }
 
   public getDexParam(
-    _srcToken: Address,
-    _destToken: Address,
+    srcToken: Address,
+    destToken: Address,
     srcAmount: NumberAsString,
     _destAmount: NumberAsString,
     recipient: Address,
     data: EkuboLimitOrdersData,
     side: SwapSide,
   ): DexExchangeParam {
-    if (side === SwapSide.BUY) {
+    if (side !== SwapSide.SELL) {
       throw new Error(`${this.dexKey}: exact output is not supported`);
+    }
+
+    const [input, output] = data.isToken1
+      ? [data.token1, data.token0]
+      : [data.token0, data.token1];
+    if (
+      typeof data.isToken1 !== 'boolean' ||
+      input.toLowerCase() !== toEkuboAddress(srcToken) ||
+      output.toLowerCase() !== toEkuboAddress(destToken)
+    ) {
+      throw new Error(`${this.dexKey}: book tokens do not match the swap`);
     }
 
     return {

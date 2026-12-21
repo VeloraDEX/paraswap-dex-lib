@@ -1,4 +1,5 @@
 import { LIMIT_ORDERS_ADDRESS } from './config';
+import { isValidLevel } from './levels';
 
 const LIMIT_ORDERS_HOP = '03';
 // flag bit 0: the header carries a recipient
@@ -8,7 +9,11 @@ const HEADER_WITH_RECIPIENT = '01';
 export const ROUTE_AMOUNT_OFFSET = 78;
 export const ROUTE_LENGTH = 163;
 
-const address = (value: string) => BigInt(value).toString(16).padStart(40, '0');
+function address(value: string): string {
+  if (!/^0x[0-9a-f]{40}$/i.test(value))
+    throw new Error('Invalid route address');
+  return value.slice(2).toLowerCase();
+}
 const int = (value: bigint | number, bytes: number) =>
   BigInt.asUintN(bytes * 8, BigInt(value))
     .toString(16)
@@ -36,6 +41,24 @@ export type TakeRoute = {
 // router collects the specified token from its caller, as msg.value when it
 // is the native token, and pays the calculated token out to `recipient`.
 export function encodeTakeRoute(route: TakeRoute): string {
+  // A signed int128 with its high bit set requests an exact output.
+  // Reject out-of-range inputs before packing can change the trade direction.
+  if (route.amount <= 0n || route.amount >= 1n << 127n) {
+    throw new Error('Expected a positive int128 input');
+  }
+  if (
+    !isValidLevel(route.startLevel) ||
+    !isValidLevel(route.limitLevel) ||
+    (route.isToken1
+      ? route.startLevel > route.limitLevel
+      : route.startLevel < route.limitLevel)
+  ) {
+    throw new Error('Invalid take window');
+  }
+  if (BigInt(route.token0) >= BigInt(route.token1)) {
+    throw new Error('Unsorted book tokens');
+  }
+
   const [specifiedToken, calculatedToken] = route.isToken1
     ? [route.token1, route.token0]
     : [route.token0, route.token1];

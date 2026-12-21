@@ -14,16 +14,37 @@ import {
   touchedLevels,
 } from './book';
 import { LIMIT_ORDERS_ADDRESS } from './config';
+import { isValidLevel } from './levels';
 import { decodeLevelDepths, encodeLevelDepthsCall, bookId } from './storage';
 import { BookState, DexParams, LimitOrdersState } from './types';
 
 // levels read by one sload call
 const LEVELS_PER_CALL = 100;
+// 16 calls read at most 3,200 cold slots (about 6.7M gas before overhead).
+const CALLS_PER_BATCH = 16;
 const MIN_LOGS_BLOCK_RANGE = 100;
-const SCAN_CACHE_KEY = 'scan';
+const SCAN_CACHE_KEY = 'scan-v1';
 const SCAN_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
 
-type ScannedLog = { blockNumber: number; log: TakeLog | SetLog };
+// Ethers may wrap the provider's JSON-RPC error in a SERVER_ERROR.
+function rangeTooWide(error: unknown): boolean {
+  const rpc = error as {
+    status?: number;
+    message?: string;
+    error?: { message?: string };
+  };
+  const message = [rpc?.error?.message, rpc?.message ?? String(error)].join(
+    ' ',
+  );
+  return (
+    rpc?.status === 413 ||
+    /block range|range (is )?too (wide|large)|too many (results|logs)|query returned more than|response size|(limit|ranges? over).*\d+ blocks/i.test(
+      message,
+    )
+  );
+}
+
+type BookLog = TakeLog | SetLog;
 
 // Levels of each book that may be live: [asks, bids]
 type Candidates = Record<string, [Set<number>, Set<number>]>;
@@ -39,8 +60,6 @@ type ScanCheckpoint = {
 // list of books and logs without topics, so books are found by reading all of
 // its logs; depth is then read from storage and kept current from the logs.
 export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersState> {
-  private logsBlockRange: number;
-
   constructor(
     parentName: string,
     private readonly network: number,
@@ -51,7 +70,6 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
     super(parentName, 'books', dexHelper, logger);
 
     this.addressesSubscribed = [LIMIT_ORDERS_ADDRESS];
-    this.logsBlockRange = config.logsBlockRange;
   }
 
   protected processLog(
@@ -99,11 +117,6 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
     const saved = await this.loadCheckpoint();
     const checkpoint = saved && saved.block < blockNumber ? saved : null;
 
-    const scanned = await this.scan(
-      checkpoint ? checkpoint.block + 1 : this.config.deploymentBlock,
-      blockNumber,
-    );
-
     const candidates: Candidates = {};
     const tokens: Record<string, [string, string]> = {};
     const candidate = (token0: string, token1: string) => {
@@ -121,18 +134,29 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
       bids.forEach(level => sides[1].add(level));
     }
 
-    for (const { log } of scanned) {
-      const sides = candidate(log.token0, log.token1);
-      if (log.kind === 'set') {
-        for (const { isToken1, level } of touchedLevels(log)) {
-          sides[isToken1 ? 1 : 0].add(level);
+    // Keep only the reorg window in memory. A cold start may scan the
+    // entire log history even for a book with just a few distinct levels.
+    const recent: Record<string, BookLog[]> = {};
+    await this.scan(
+      checkpoint ? checkpoint.block + 1 : this.config.deploymentBlock,
+      blockNumber,
+      (log, block) => {
+        const sides = candidate(log.token0, log.token1);
+        if (log.kind === 'set') {
+          for (const { isToken1, level } of touchedLevels(log)) {
+            sides[isToken1 ? 1 : 0].add(level);
+          }
         }
-      }
-    }
+        if (block > blockNumber - this.config.reorgBlocks) {
+          const key = bookKey(log.token0, log.token1);
+          (recent[key] ??= []).push(log);
+        }
+      },
+    );
 
     const books = await this.readBooks(candidates, tokens, blockNumber);
 
-    await this.saveCheckpoint(blockNumber, saved, candidates, books, scanned);
+    await this.saveCheckpoint(blockNumber, saved, candidates, books, recent);
 
     return { books };
   }
@@ -166,6 +190,7 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
       ? await this.dexHelper.multiWrapper.aggregate<bigint[]>(
           calls,
           blockNumber,
+          CALLS_PER_BATCH,
         )
       : [];
 
@@ -175,6 +200,9 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
     }
 
     targets.forEach(({ key, isToken1, levels }, i) => {
+      if (results[i]?.length !== levels.length) {
+        throw new Error(`Incomplete level depths for ${key}`);
+      }
       const side = isToken1 ? books[key].bids : books[key].asks;
       levels.forEach((level, j) => {
         const depth = results[i][j];
@@ -185,17 +213,19 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
     return books;
   }
 
-  // Providers cap the block range or the size of the answer differently, so a
-  // request that fails is retried over half the range, which is then kept.
+  // Only shrink the window on range/size errors. Probe a wider window again
+  // once past a dense stretch of logs, and start each new scan at full size.
   private async scan(
     fromBlock: number,
     toBlock: number,
-  ): Promise<ScannedLog[]> {
-    const scanned: ScannedLog[] = [];
-
+    onLog: (log: BookLog, blockNumber: number) => void,
+  ): Promise<void> {
+    let range = this.config.logsBlockRange;
+    let successes = 0;
+    let retries = 0;
     let from = fromBlock;
     while (from <= toBlock) {
-      const to = Math.min(from + this.logsBlockRange - 1, toBlock);
+      const to = Math.min(from + range - 1, toBlock);
 
       let logs;
       try {
@@ -205,23 +235,29 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
           toBlock: to,
         });
       } catch (e) {
-        if (this.logsBlockRange <= MIN_LOGS_BLOCK_RANGE) throw e;
-
-        this.logsBlockRange = Math.max(
-          MIN_LOGS_BLOCK_RANGE,
-          Math.floor(this.logsBlockRange / 2),
-        );
+        successes = 0;
+        if (rangeTooWide(e)) {
+          if (to - from + 1 <= MIN_LOGS_BLOCK_RANGE) throw e;
+          range = Math.max(MIN_LOGS_BLOCK_RANGE, Math.floor(range / 2));
+        } else {
+          if (retries >= 2) throw e;
+          const delay = 250 * 2 ** retries++;
+          await new Promise(resolve => setTimeout(resolve, delay));
+        }
         continue;
       }
 
+      retries = 0;
+      if (++successes === 16) {
+        range = Math.min(this.config.logsBlockRange, 2 * range);
+        successes = 0;
+      }
       for (const { blockNumber, data } of logs) {
         const log = decodeLog(data);
-        if (log) scanned.push({ blockNumber, log });
+        if (log) onLog(log, blockNumber);
       }
       from = to + 1;
     }
-
-    return scanned;
   }
 
   private async loadCheckpoint(): Promise<ScanCheckpoint | null> {
@@ -235,8 +271,20 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
 
       const checkpoint: ScanCheckpoint = JSON.parse(raw);
       if (
-        !Number.isInteger(checkpoint.block) ||
-        checkpoint.block < this.config.deploymentBlock
+        !Number.isSafeInteger(checkpoint.block) ||
+        checkpoint.block < this.config.deploymentBlock ||
+        !checkpoint.levels ||
+        typeof checkpoint.levels !== 'object' ||
+        Array.isArray(checkpoint.levels) ||
+        !Object.entries(checkpoint.levels).every(
+          ([key, sides]) =>
+            /^0x[0-9a-f]{40}_0x[0-9a-f]{40}$/.test(key) &&
+            Array.isArray(sides) &&
+            sides.length === 2 &&
+            sides.every(
+              side => Array.isArray(side) && side.every(isValidLevel),
+            ),
+        )
       ) {
         return null;
       }
@@ -255,20 +303,17 @@ export class EkuboLimitOrdersBooks extends StatefulEventSubscriber<LimitOrdersSt
     saved: ScanCheckpoint | null,
     candidates: Candidates,
     books: Record<string, BookState>,
-    scanned: ScannedLog[],
+    recent: Record<string, BookLog[]>,
   ): Promise<void> {
     const block = blockNumber - this.config.reorgBlocks;
     if (block < this.config.deploymentBlock) return;
     if (saved && block <= saved.block) return;
 
-    const recent = scanned.filter(log => log.blockNumber > block);
     const levels: ScanCheckpoint['levels'] = {};
 
     for (const [key, sides] of Object.entries(candidates)) {
       const book = books[key];
-      const recentLogs = recent
-        .map(({ log }) => log)
-        .filter(log => bookKey(log.token0, log.token1) === key);
+      const recentLogs = recent[key] ?? [];
 
       const kept = sides.map((side, i) => {
         const isToken1 = i === 1;

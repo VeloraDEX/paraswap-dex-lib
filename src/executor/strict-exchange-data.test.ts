@@ -48,8 +48,8 @@ function route({ src, dest, amount }: Leg): string {
     token1: native(srcIsToken1 ? src : dest),
     isToken1: srcIsToken1,
     amount,
-    startLevel: 0,
-    limitLevel: 255,
+    startLevel: srcIsToken1 ? 0 : 255,
+    limitLevel: srcIsToken1 ? 255 : 0,
     recipient: RECIPIENT,
   });
 }
@@ -202,6 +202,17 @@ describe('strict exchangeData', () => {
       // USDC is in the route already
       expect(calls[0].size).toEqual(ROUTE_LENGTH);
       expect(calls[0].destTokenPos).toEqual(10);
+    });
+
+    it('uses a full token word even if an earlier match has no room for it', () => {
+      const params = swaps.flat().map(leg => param(leg, true));
+      params[0].exchangeData = USDC + params[0].exchangeData.slice(2);
+      const encoded = executor01.buildByteCode(
+        priceRoute(swaps),
+        params,
+        NULL_ADDRESS,
+      );
+      expect(routerCalls(encoded)[0].destTokenPos).toBe(30);
     });
 
     it('fails to build when a token to locate is not in the data', () => {

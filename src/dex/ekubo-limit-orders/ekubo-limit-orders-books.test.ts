@@ -146,11 +146,43 @@ describe('EkuboLimitOrdersBooks', () => {
       );
 
       expect(getLogs.mock.calls[0][0]).toEqual({
-        address: '0x4595274Bb18Aaa81FEFCF9e4dbCB018dd0D4b05A',
+        address: '0x4595274bb18aaa81fefcf9e4dbcb018dd0d4b05a',
         fromBlock: CONFIG.deploymentBlock,
         toBlock: TAKE_BLOCK - 1,
       });
-      expect(aggregate.mock.calls[0][1]).toEqual(TAKE_BLOCK - 1);
+      expect(aggregate).toHaveBeenCalledWith(
+        expect.any(Array),
+        TAKE_BLOCK - 1,
+        16,
+      );
+    });
+
+    it('bounds both the number of slots per call and calls per multicall', async () => {
+      const { books, aggregate, storage } = setup();
+      storage['scan-v1'] = JSON.stringify({
+        block: PLACE_BLOCK,
+        levels: {
+          [KEY]: [Array.from({ length: 1601 }, (_, i) => LEVEL + i), []],
+        },
+      });
+      expect(await books.generateState(TAKE_BLOCK)).toEqual(
+        state({ [LEVEL]: LEFT }),
+      );
+      const [calls] = aggregate.mock.calls[0];
+      expect(calls).toHaveLength(17);
+      expect(aggregate).toHaveBeenCalledWith(calls, TAKE_BLOCK, 16);
+      expect(calls.every(call => call.callData.length <= 10 + 128 * 100)).toBe(
+        true,
+      );
+    });
+
+    it('rejects truncated storage responses without saving a checkpoint', async () => {
+      const { books, aggregate, cache } = setup();
+      aggregate.mockResolvedValueOnce([[]]);
+      await expect(books.generateState(TAKE_BLOCK)).rejects.toThrow(
+        'Incomplete level depths',
+      );
+      expect(cache.setex).not.toHaveBeenCalled();
     });
 
     it('keeps a book that has no order left', async () => {
@@ -184,7 +216,7 @@ describe('EkuboLimitOrdersBooks', () => {
       ]);
     });
 
-    it('narrows the range a provider refuses and keeps it narrow', async () => {
+    it('narrows the range a provider refuses for subsequent requests', async () => {
       const { books, getLogs } = setup(CONFIG, 3_000);
 
       expect(await books.generateState(TAKE_BLOCK)).toEqual(
@@ -199,6 +231,36 @@ describe('EkuboLimitOrdersBooks', () => {
       expect(Math.max(...widths.slice(2))).toEqual(2500);
     });
 
+    it('retries a transient error over the same range', async () => {
+      const { books, getLogs } = setup();
+      getLogs.mockRejectedValueOnce(new Error('HTTP 429 Too Many Requests'));
+      expect(await books.generateState(TAKE_BLOCK)).toEqual(
+        state({ [LEVEL]: LEFT }),
+      );
+      expect(getLogs).toHaveBeenCalledTimes(2);
+      expect(getLogs.mock.calls[0]).toEqual(getLogs.mock.calls[1]);
+    });
+
+    it('tries wider ranges again after a dense stretch and on the next scan', async () => {
+      const { books, getLogs } = setup();
+      getLogs.mockRejectedValueOnce({
+        error: { message: 'query returned more than 10000 results' },
+      });
+      await books.generateState(CONFIG.deploymentBlock + 100_000);
+      const widths = getLogs.mock.calls.map(
+        ([filter]) => filter.toBlock - filter.fromBlock + 1,
+      );
+      expect(widths.slice(0, 2)).toEqual([10000, 5000]);
+      expect(widths.slice(2)).toContain(10000);
+
+      getLogs.mockClear();
+      getLogs.mockRejectedValueOnce(new Error('block range too wide'));
+      await books.generateState(TAKE_BLOCK);
+      getLogs.mockClear();
+      await books.generateState(TAKE_BLOCK);
+      expect(getLogs).toHaveBeenCalledTimes(1);
+    });
+
     it('fails when the narrowest range is refused too', async () => {
       const { books, getLogs } = setup(CONFIG, 50);
 
@@ -208,14 +270,53 @@ describe('EkuboLimitOrdersBooks', () => {
       // 10000 halves down to the floor of 100 and stops there
       expect(getLogs.mock.calls.length).toEqual(8);
     });
+
+    it('supports a provider capped at 100 blocks and does not skip any blocks', async () => {
+      const { books, getLogs } = setup();
+      getLogs.mockImplementation(async ({ fromBlock, toBlock }) => {
+        if (toBlock - fromBlock + 1 > 100) {
+          throw new Error(
+            'ranges over 100 blocks are not supported on free plan',
+          );
+        }
+        return CHAIN_LOGS.filter(
+          l => l.blockNumber >= fromBlock && l.blockNumber <= toBlock,
+        );
+      });
+      expect(await books.generateState(TAKE_BLOCK)).toEqual(
+        state({ [LEVEL]: LEFT }),
+      );
+      const served = getLogs.mock.calls
+        .map(([f]) => f)
+        .filter(f => f.toBlock - f.fromBlock < 100);
+      expect(served[0].fromBlock).toBe(CONFIG.deploymentBlock);
+      expect(served[served.length - 1].toBlock).toBe(TAKE_BLOCK);
+      served
+        .slice(1)
+        .forEach((f, i) => expect(f.fromBlock).toBe(served[i].toBlock + 1));
+    });
   });
 
   describe('scan position', () => {
+    it('discards a malformed checkpoint and rediscovers the live levels', async () => {
+      const { books, getLogs, storage } = setup();
+      storage['scan-v1'] = JSON.stringify({
+        block: PLACE_BLOCK + 1,
+        levels: { [KEY]: [[-999999], []] },
+      });
+      expect(await books.generateState(TAKE_BLOCK)).toEqual(
+        state({ [LEVEL]: LEFT }),
+      );
+      expect(getLogs.mock.calls[0][0].fromBlock).toEqual(
+        CONFIG.deploymentBlock,
+      );
+    });
+
     it('resumes behind the head instead of at the deployment', async () => {
       const { books, getLogs, storage } = setup();
 
       await books.generateState(TAKE_BLOCK + 100);
-      expect(JSON.parse(storage.scan)).toEqual({
+      expect(JSON.parse(storage['scan-v1'])).toEqual({
         block: TAKE_BLOCK + 100 - CONFIG.reorgBlocks,
         levels: { [KEY]: [[LEVEL], []] },
       });
@@ -234,12 +335,12 @@ describe('EkuboLimitOrdersBooks', () => {
 
       await books.generateState(WITHDRAW_BLOCK + 10);
       // a reorg of the withdrawal would make the level live again
-      expect(JSON.parse(storage.scan).levels).toEqual({
+      expect(JSON.parse(storage['scan-v1']).levels).toEqual({
         [KEY]: [[LEVEL], []],
       });
 
       await books.generateState(WITHDRAW_BLOCK + 1_000);
-      expect(JSON.parse(storage.scan)).toEqual({
+      expect(JSON.parse(storage['scan-v1'])).toEqual({
         block: WITHDRAW_BLOCK + 1_000 - CONFIG.reorgBlocks,
         levels: { [KEY]: [[], []] },
       });
@@ -261,14 +362,16 @@ describe('EkuboLimitOrdersBooks', () => {
 
       expect(await books.generateState(TAKE_BLOCK + 10)).toEqual(state({}));
       // a take does not name the levels it filled, its window does
-      expect(JSON.parse(storage.scan).levels).toEqual({ [KEY]: [[LEVEL], []] });
+      expect(JSON.parse(storage['scan-v1']).levels).toEqual({
+        [KEY]: [[LEVEL], []],
+      });
     });
 
     it('is not used for a block it is ahead of', async () => {
       const { books, getLogs, storage } = setup();
 
       await books.generateState(WITHDRAW_BLOCK + 1_000);
-      const saved = storage.scan;
+      const saved = storage['scan-v1'];
 
       getLogs.mockClear();
       expect(await books.generateState(TAKE_BLOCK)).toEqual(
@@ -278,7 +381,7 @@ describe('EkuboLimitOrdersBooks', () => {
         CONFIG.deploymentBlock,
       );
       // and an older block does not move it back
-      expect(storage.scan).toEqual(saved);
+      expect(storage['scan-v1']).toEqual(saved);
     });
 
     it('survives a cache that fails', async () => {

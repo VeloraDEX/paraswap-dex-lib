@@ -73,6 +73,7 @@ const hex = (value: bigint) => `0x${value.toString(16)}`;
 const isEth = (token: TestToken) => token.address === ETH.address;
 
 type Leg = {
+  exchange?: string;
   src: TestToken;
   dest: TestToken;
   srcAmount: bigint;
@@ -271,7 +272,7 @@ type Outcome = {
             destToken: legs[0].dest.address,
             destDecimals: legs[0].dest.decimals,
             swapExchanges: legs.map(leg => ({
-              exchange: DEX_KEY,
+              exchange: leg.exchange ?? DEX_KEY,
               srcAmount: leg.srcAmount.toString(),
               destAmount: leg.destAmount.toString(),
               percent: leg.percent,
@@ -392,10 +393,17 @@ type Outcome = {
   describe('one take, Executor01', () => {
     it('sells USDC for the ETH of the resting ask, as block 26674533 did', async () => {
       const sdk = await newSdk();
-      const leg = await quote(sdk, USDC, ETH, TAKEN_USDC);
-      expect(leg.destAmount).toEqual(TAKEN_ETH);
+      // Run discovery, pricing and the optimizer as well as the builder.
+      const route = await sdk.getPrices(
+        USDC,
+        ETH,
+        TAKEN_USDC,
+        SwapSide.SELL,
+        ContractMethod.swapExactAmountIn,
+      );
+      expect(BigInt(route.destAmount)).toEqual(TAKEN_ETH);
 
-      const outcome = await execute(sdk, priceRoute([[leg]]));
+      const outcome = await execute(sdk, route);
       expect(outcome.success).toBe(true);
       expect(outcome.spent).toEqual(TAKEN_USDC);
       expect(outcome.received).toEqual(TAKEN_ETH);
@@ -661,6 +669,65 @@ type Outcome = {
         least.destAmount,
       );
     });
+  });
+
+  // The other source uses WETH. Augustus must wrap or unwrap only its
+  // share while preserving the exact length of the Ekubo calldata.
+  describe('mixed splits with UniswapV2, Executor02', () => {
+    const pair = '0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc'; // USDC/WETH
+
+    it.each([
+      { nativeIn: true, bookFirst: true },
+      { nativeIn: true, bookFirst: false },
+      { nativeIn: false, bookFirst: true },
+      { nativeIn: false, bookFirst: false },
+    ])(
+      'native input $nativeIn, book first $bookFirst',
+      async ({ nativeIn, bookFirst }) => {
+        const [src, dest] = nativeIn ? [ETH, USDC] : [USDC, ETH];
+        const amount = nativeIn ? 10n ** 15n : 1_000_000n;
+        if (nativeIn) await placeOrder(ETH, USDC, true, BID_LEVEL, 5_000_000n);
+        const sdk = await newSdk();
+        const book = await quote(sdk, src, dest, (amount * 6n) / 10n, 60);
+
+        const reserves = async () => {
+          const result = await provider.call({ to: pair, data: '0x0902f1ac' });
+          const [usdc, weth] = ethers.utils.defaultAbiCoder.decode(
+            ['uint112', 'uint112', 'uint32'],
+            result,
+          );
+          return (nativeIn ? [weth, usdc] : [usdc, weth]).map(
+            x => x.toBigInt() as bigint,
+          );
+        };
+        const [beforeIn, beforeOut] = await reserves();
+        const srcAmount = amount - book.srcAmount;
+        const withFee = srcAmount * 997n;
+        const destAmount = (withFee * beforeOut) / (beforeIn * 1000n + withFee);
+        const amm: Leg = {
+          exchange: 'UniswapV2',
+          src,
+          dest,
+          srcAmount,
+          destAmount,
+          percent: 40,
+          data: { pools: [{ address: pair, direction: !nativeIn, fee: 30 }] },
+        };
+
+        const legs = bookFirst ? [book, amm] : [amm, book];
+        const result = await execute(sdk, priceRoute([legs]), 1n);
+        expect(result.success).toBe(true);
+        expect(result.spent).toEqual(amount);
+        const [afterIn, afterOut] = await reserves();
+        expect(afterIn - beforeIn).toBeGreaterThanOrEqual(srcAmount - 1n);
+        expect(afterIn - beforeIn).toBeLessThanOrEqual(srcAmount);
+        // The user received output from the book as well as the AMM.
+        expect(result.received).toBeGreaterThan(beforeOut - afterOut);
+        expect(result.received).toBeGreaterThanOrEqual(
+          ((book.destAmount + destAmount) * 9999n) / 10000n,
+        );
+      },
+    );
   });
 
   describe('exact output', () => {

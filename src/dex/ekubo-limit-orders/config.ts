@@ -6,7 +6,7 @@ export const DEX_KEY = 'EkuboLimitOrders';
 
 // Same addresses and bytecode on every supported network
 export const LIMIT_ORDERS_ADDRESS =
-  '0x4595274Bb18Aaa81FEFCF9e4dbCB018dd0D4b05A';
+  '0x4595274bb18aaa81fefcf9e4dbcb018dd0d4b05a';
 export const YUL_ROUTER_ADDRESS = '0xaFD6eBC00c04c5162E86AB0A7EF3CA3e7cB08aa6';
 
 export const EKUBO_LIMIT_ORDERS_CONFIG: DexConfigMap<DexParams> = {

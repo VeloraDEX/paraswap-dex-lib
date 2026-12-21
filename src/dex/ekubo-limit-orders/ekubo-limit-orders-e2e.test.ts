@@ -14,7 +14,9 @@ import { DEX_KEY } from './config';
 // same swaps run against orders placed for the purpose, on a local fork, in
 // ekubo-limit-orders-fork.test.ts.
 //
-// Exact input only: an exact output is not quoted.
+// Select a funded direction with e.g. EKUBO_LIMIT_ORDERS_LIVE_PAIR=USDC-ETH.
+// Empty books cannot be tested against the latest block. Exact input only.
+const livePair = process.env.EKUBO_LIMIT_ORDERS_LIVE_PAIR?.toUpperCase();
 const testConfigs: Partial<
   Record<Network, { symbol: string; amount: bigint }[][]>
 > = {
@@ -43,8 +45,10 @@ Object.entries(testConfigs).forEach(([networkStr, pairs]) => {
 
     describe(`${SwapSide.SELL} ${ContractMethod.swapExactAmountIn}`, () => {
       pairs!.forEach(pair =>
-        [pair, [...pair].reverse()].forEach(([src, dest]) =>
-          it(`${src.symbol} -> ${dest.symbol}`, () =>
+        [pair, [...pair].reverse()].forEach(([src, dest]) => {
+          const run =
+            livePair === [src.symbol, dest.symbol].join('-') ? it : it.skip;
+          run(`${src.symbol} -> ${dest.symbol}`, () =>
             testE2E(
               tokens[src.symbol],
               tokens[dest.symbol],
@@ -55,8 +59,9 @@ Object.entries(testConfigs).forEach(([networkStr, pairs]) => {
               ContractMethod.swapExactAmountIn,
               network,
               provider,
-            )),
-        ),
+            ),
+          );
+        }),
       );
     });
   });
