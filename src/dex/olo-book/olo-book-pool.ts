@@ -13,18 +13,30 @@ import {
   emptyState,
   oloBookIface,
   OloStateError,
+  setSlotWord,
   subOrder,
 } from './book-state';
+import {
+  ColdStartError,
+  ColdStartPackage,
+  coldStartUrl,
+  stateFromColdStart,
+} from './cold-start';
+
+const COLD_START_TIMEOUT_MS = 20_000;
 
 // The whole book as one event subscriber: the book is a single contract whose
 // logs carry every market, so one subscription to its address follows them all.
 //
 // The chain keeps no sorted book and positions cannot be listed on chain
 // (limitorder-org/v1-periphery, docs/OLO_INDEXING.md, section 5.7), so the
-// state cannot be read by multicall alone. `generateState` replays the book's
-// logs from its deployment block, then reads every order the replay found
-// live (`orderWord`, `batchOf`) at the same block and keeps the chain's words
-// where they differ. Reorgs are the base class's: states are kept per block and
+// state cannot be read by multicall alone. `generateState` starts from the
+// published cold-start package when one is configured (cold-start.ts), or
+// else from nothing at the deployment block; replays the book's logs from
+// there; then reads every order it holds (`orderWord`, `batchOf`) and every
+// market (`marketCount`, `configOf`) at the same block and keeps the chain's
+// words where they differ. A package that fails any check is dropped for the
+// full replay. Reorgs are the base class's: states are kept per block and
 // rolled back.
 export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
   constructor(
@@ -75,16 +87,58 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
       blockNumber === 'latest'
         ? await this.dexHelper.provider.getBlockNumber()
         : blockNumber;
-    const state = await this.replay(toBlock);
+    if (this.params.coldStartUrl) {
+      try {
+        return await this.fromColdStart(toBlock);
+      } catch (e) {
+        this.logger.warn(
+          `${this.parentName}: cold start failed (${
+            (e as Error).message
+          }): replaying from the deployment`,
+        );
+      }
+    }
+    const state = emptyState();
+    await this.replay(state, this.params.startBlock, toBlock);
     await this.checkWithChain(state, toBlock);
     return state;
   }
 
-  /** The book's logs from its deployment to `toBlock`, applied in order. */
-  private async replay(toBlock: number): Promise<PoolState> {
-    const state = emptyState();
-    const { book, startBlock, logsBlockRange } = this.params;
-    let from = startBlock;
+  /**
+   * The published cold-start package, its block's hash checked, the logs after
+   * it applied, then every order and market checked with the chain at
+   * `toBlock`. Throws when the package cannot be used.
+   */
+  private async fromColdStart(toBlock: number): Promise<PoolState> {
+    const url = coldStartUrl(this.params.coldStartUrl!, this.network);
+    const pkg = await this.dexHelper.httpRequest.get<ColdStartPackage>(
+      url,
+      COLD_START_TIMEOUT_MS,
+    );
+    const state = stateFromColdStart(pkg, {
+      chainId: this.network,
+      book: this.params.book,
+      startBlock: this.params.startBlock,
+    });
+    if (pkg.block > toBlock) {
+      throw new ColdStartError(`package block ${pkg.block} after ${toBlock}`);
+    }
+    const block = await this.dexHelper.provider.getBlock(pkg.block);
+    if (!block || block.hash.toLowerCase() !== pkg.blockHash.toLowerCase()) {
+      throw new ColdStartError(`block ${pkg.block} hash differs`);
+    }
+    await this.replay(state, pkg.block + 1, toBlock);
+    // a market the package lacks or misstates is a package not to use
+    await this.checkWithChain(state, toBlock, true);
+    this.logger.info(
+      `${this.parentName}: cold start from block ${pkg.block} to ${toBlock}`,
+    );
+    return state;
+  }
+
+  /** The book's logs of blocks `from` .. `toBlock`, applied to `state` in order. */
+  private async replay(state: PoolState, from: number, toBlock: number) {
+    const { book, logsBlockRange } = this.params;
     let range = logsBlockRange;
     while (from <= toBlock) {
       const to = Math.min(from + range - 1, toBlock);
@@ -107,96 +161,93 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
       for (const log of logs) applyLog(state, log);
       from = to + 1;
     }
-    return state;
   }
 
   /**
-   * Every order the replay holds, and every slot it holds, read from the chain
-   * at `blockNumber`; the chain's word wins where they differ.
+   * Every order and every slot the state holds read from the chain at
+   * `blockNumber`, the chain's word kept where they differ; and the markets:
+   * `marketCount()` and each market's current config word (`configOf`). With
+   * `strictMarkets`, a market that differs throws (a cold start falls back to
+   * the full replay); otherwise it is logged.
    */
-  private async checkWithChain(state: PoolState, blockNumber: number) {
-    type Check = { apply: (word: bigint, set?: bigint) => void };
-    const calls: MultiCallParams<{ word: bigint } | undefined>[] = [];
-    const checks: Check[] = [];
-    const decodeWord = (r: any) => {
+  private async checkWithChain(
+    state: PoolState,
+    blockNumber: number,
+    strictMarkets = false,
+  ) {
+    const calls: MultiCallParams<string | undefined>[] = [];
+    const checks: ((ret: string) => void)[] = [];
+    const raw = (r: any) => {
       const [ok, value] = extractSuccessAndValue(r);
-      if (!ok) return undefined;
-      return {
-        word: BigInt(
-          oloBookIface.decodeFunctionResult('orderWord', value)[0].toString(),
-        ),
-      };
+      return ok ? (value as string) : undefined;
     };
-    const decodeBatch = (r: any) => {
-      const [ok, value] = extractSuccessAndValue(r);
-      if (!ok) return undefined;
-      return {
-        word: BigInt(
-          oloBookIface.decodeFunctionResult('batchOf', value).word.toString(),
-        ),
-      };
+    const read = (
+      fn: string,
+      args: unknown[],
+      apply: (result: any) => void,
+    ) => {
+      calls.push({
+        target: this.params.book,
+        callData: oloBookIface.encodeFunctionData(fn, args),
+        decodeFunction: raw,
+      });
+      checks.push(ret => apply(oloBookIface.decodeFunctionResult(fn, ret)));
     };
+
     let mismatches = 0;
-    for (const market of Object.values(state.markets)) {
+    const marketErrors: string[] = [];
+    const markets = Object.values(state.markets);
+    read('marketCount', [], r => {
+      if (Number(r[0]) !== markets.length) {
+        marketErrors.push(
+          `${Number(r[0])} markets on chain, ${markets.length} held`,
+        );
+      }
+    });
+    for (const market of markets) {
+      const ver = market.versions[market.currentVersion];
+      read('configOf', [market.marketId], r => {
+        if (BigInt(r[0].toString()) !== BigInt(ver.c)) {
+          marketErrors.push(`market ${market.marketId} config differs`);
+        }
+      });
+    }
+    for (const market of markets) {
       for (const ver of Object.values(market.versions)) {
         for (const pos of Object.keys(ver.positions)) {
-          calls.push({
-            target: this.params.book,
-            callData: oloBookIface.encodeFunctionData('orderWord', [
-              ver.c,
-              pos,
-            ]),
-            decodeFunction: decodeWord,
-          });
-          checks.push({
-            apply: word => {
-              const order = decodePositionWord(word);
-              const mine = ver.positions[pos];
-              if (
-                !order ||
-                order.tick !== mine.tick ||
-                order.q !== mine.q ||
-                order.open !== mine.open ||
-                order.isBid !== mine.isBid
-              ) {
-                mismatches++;
-                if (order) ver.positions[pos] = order;
-                else delete ver.positions[pos];
-              }
-            },
+          read('orderWord', [ver.c, pos], r => {
+            const order = decodePositionWord(BigInt(r[0].toString()));
+            const mine = ver.positions[pos];
+            if (
+              !order ||
+              order.tick !== mine.tick ||
+              order.q !== mine.q ||
+              order.open !== mine.open ||
+              order.isBid !== mine.isBid
+            ) {
+              mismatches++;
+              if (order) ver.positions[pos] = order;
+              else delete ver.positions[pos];
+            }
           });
         }
         for (const key of Object.keys(ver.slots)) {
           const [maker, slot] = key.split('_');
-          calls.push({
-            target: this.params.book,
-            callData: oloBookIface.encodeFunctionData('batchOf', [
-              ver.c,
-              maker,
-              slot,
-            ]),
-            decodeFunction: decodeBatch,
-          });
-          checks.push({
-            apply: word => {
-              const mine = ver.slots[key];
-              let same = true;
-              for (let i = 0; i < 4; i++) {
-                const a = subOrder(word, i);
-                const b = subOrder(mine, i);
-                if (JSON.stringify(a, big) !== JSON.stringify(b, big))
-                  same = false;
-              }
-              if (!same) {
+          read('batchOf', [ver.c, maker, slot], r => {
+            const word = BigInt(r.word.toString());
+            const mine = ver.slots[key];
+            for (let i = 0; i < 4; i++) {
+              const a = JSON.stringify(subOrder(word, i), big);
+              if (a !== JSON.stringify(subOrder(mine, i), big)) {
                 mismatches++;
-                ver.slots[key] = word;
+                setSlotWord(ver, key, word);
+                break;
               }
-            },
+            }
           });
         }
       }
     }
-    if (calls.length === 0) return;
     const results = await this.dexHelper.multiWrapper.tryAggregate(
       false,
       calls,
@@ -205,8 +256,16 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
       false,
     );
     results.forEach((r, i) => {
-      if (r.success && r.returnData) checks[i].apply(r.returnData.word);
+      if (r.success && r.returnData) checks[i](r.returnData);
+      else if (i <= markets.length) marketErrors.push('market read failed');
     });
+    if (marketErrors.length) {
+      const message = `markets at block ${blockNumber}: ${marketErrors.join(
+        '; ',
+      )}`;
+      if (strictMarkets) throw new ColdStartError(message);
+      this.logger.error(`${this.parentName}: ${message}`);
+    }
     if (mismatches) {
       this.logger.error(
         `${this.parentName}: ${mismatches} orders differed from the chain at block ${blockNumber} (the chain's kept)`,

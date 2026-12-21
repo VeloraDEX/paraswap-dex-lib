@@ -8,6 +8,12 @@ import { Network } from '../../constants';
 // refuses it.
 const BOOK = '0xBF6fF6396D192a8e34F986203E745A95CF34b780';
 const ROUTER = '0x7d15464853D6c4F3f26cE7282e1E6EE43D0ac21E';
+// Open Limit Order's cold-start package (cold-start.ts): the book's state at a
+// recent finalized block, so that a cold start replays only the logs after it.
+// When it is unavailable or fails a check, the state is replayed from the
+// deployment block.
+const COLD_START_URL =
+  'https://api.limitorder.org/v1/{chainId}/coldstart/latest';
 
 export const OloBookConfig: DexConfigMap<DexParams> = {
   OloBook: {
@@ -16,18 +22,21 @@ export const OloBookConfig: DexConfigMap<DexParams> = {
       router: ROUTER,
       startBlock: 26_577_164,
       logsBlockRange: 10_000,
+      coldStartUrl: COLD_START_URL,
     },
     [Network.BSC]: {
       book: BOOK,
       router: ROUTER,
       startBlock: 137_923_465,
       logsBlockRange: 100_000,
+      coldStartUrl: COLD_START_URL,
     },
     [Network.BASE]: {
       book: BOOK,
       router: ROUTER,
       startBlock: 67_210_230,
       logsBlockRange: 100_000,
+      coldStartUrl: COLD_START_URL,
     },
   },
 };

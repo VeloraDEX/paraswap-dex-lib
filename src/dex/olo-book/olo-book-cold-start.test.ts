@@ -1,0 +1,276 @@
+// Offline tests of the cold start: the package's own checks, and the event
+// pool starting from it (or falling back to the full replay) against a fake
+// chain that answers eth_getLogs, eth_getBlockByNumber and the book's reads.
+import {
+  ColdStartError,
+  ColdStartPackage,
+  stateFromColdStart,
+} from './cold-start';
+import { OloBookEventPool } from './olo-book-pool';
+import { oloBookIface, toWordHex } from './book-state';
+import { DexParams, PoolState } from './types';
+
+const BOOK = '0xBF6fF6396D192a8e34F986203E745A95CF34b780';
+const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+const MAKER = '0x1111111111111111111111111111111111111111';
+const HASH = '0x' + 'ab'.repeat(32);
+
+const config = (version: number, feePpm: number) =>
+  1n |
+  (2n << 32n) |
+  (1n << 64n) |
+  (BigInt(feePpm) << 188n) |
+  (BigInt(version) << 208n) |
+  (1n << 224n);
+const C1 = config(1, 500);
+const C2 = config(2, 300);
+
+// orderWord: tick 0-25 | q 26-32 | open 33-62 | filled 63-92 | isBid 93 | USED 94 | owner 96-
+const position = (tick: number, q: number, open: bigint, isBid: boolean) =>
+  BigInt(tick) |
+  (BigInt(q) << 26n) |
+  (open << 33n) |
+  (BigInt(isBid) << 93n) |
+  (1n << 94n) |
+  (BigInt(MAKER) << 96n);
+// a main word with one sub-order (index 0)
+const slotWord = (tick: number, q: number, open: bigint, isBid: boolean) =>
+  2n |
+  ((BigInt(tick) | (BigInt(q) << 26n) | (open << 31n)) << 2n) |
+  (BigInt(isBid) << 246n);
+
+const ASK = position(26_250_000, 10, 100_000_000n, false);
+const BID = position(26_249_000, 10, 50_000_000n, true);
+const SLOT = slotWord(26_250_100, 12, 500n, false);
+
+const pkg = (over: Partial<ColdStartPackage> = {}): ColdStartPackage => ({
+  schemaVersion: 1,
+  chainId: 1,
+  book: BOOK,
+  block: 100,
+  blockHash: HASH,
+  markets: [
+    {
+      marketId: 1,
+      base: WETH,
+      quote: USDC,
+      currentVersion: 2,
+      versions: [
+        { version: 1, config: toWordHex(C1) },
+        { version: 2, config: toWordHex(C2) },
+      ],
+    },
+  ],
+  positions: [
+    { marketId: 1, version: 1, pos: 7, word: toWordHex(ASK) },
+    { marketId: 1, version: 2, pos: 3, word: toWordHex(BID) },
+  ],
+  slots: [
+    {
+      marketId: 1,
+      version: 2,
+      maker: MAKER,
+      slot: 5,
+      word: toWordHex(SLOT),
+      set: toWordHex(1n << 255n),
+    },
+  ],
+  ...over,
+});
+
+const expectState = { chainId: 1, book: BOOK, startBlock: 10 };
+
+describe('OloBook cold-start package', () => {
+  it('reads markets, versions, positions and slots', () => {
+    const s = stateFromColdStart(pkg(), expectState);
+    const m = s.markets[1];
+    expect(m.base).toBe(WETH);
+    expect(m.currentVersion).toBe(2);
+    expect(m.versions[1].feePpm).toBe(500);
+    expect(m.versions[2].feePpm).toBe(300);
+    expect(m.versions[1].positions[7]).toEqual({
+      tick: 26_250_000,
+      q: 10,
+      open: 100_000_000n,
+      isBid: false,
+    });
+    expect(m.versions[2].slots[`${MAKER}_5`]).toBe(SLOT);
+  });
+
+  it('refuses a package that is not this book or does not hang together', () => {
+    const bad: Partial<ColdStartPackage>[] = [
+      { schemaVersion: 2 },
+      { chainId: 56 },
+      { book: MAKER },
+      { block: 5 }, // before the deployment
+      { blockHash: '0x12' },
+      { positions: [{ marketId: 1, version: 3, pos: 1, word: '0x1' }] },
+      { positions: [{ marketId: 2, version: 1, pos: 1, word: '0x1' }] },
+      {
+        markets: [
+          {
+            marketId: 1,
+            base: WETH,
+            quote: USDC,
+            currentVersion: 2,
+            versions: [{ version: 2, config: toWordHex(C2) }],
+          },
+        ], // version 1 missing
+        positions: [],
+        slots: [],
+      },
+      {
+        markets: [
+          {
+            marketId: 1,
+            base: WETH,
+            quote: USDC,
+            currentVersion: 1,
+            versions: [{ version: 1, config: toWordHex(C2) }],
+          },
+        ], // C of another version
+        positions: [],
+        slots: [],
+      },
+    ];
+    for (const over of bad) {
+      expect(() => stateFromColdStart(pkg(over), expectState)).toThrow(
+        ColdStartError,
+      );
+    }
+  });
+});
+
+// ------------------------------------------------------------ a fake chain
+
+type Chain = {
+  head: number;
+  blockHash: string;
+  marketCount: number;
+  configOf: bigint;
+  words: Map<string, bigint>;
+  logsAsked: [number, number][];
+  coldStart: () => Promise<ColdStartPackage>;
+};
+
+function fakeHelper(chain: Chain) {
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  return {
+    getLogger: () => logger,
+    httpRequest: { get: () => chain.coldStart() },
+    provider: {
+      getBlockNumber: async () => chain.head,
+      getBlock: async (n: number) => ({ number: n, hash: chain.blockHash }),
+      getLogs: async ({ fromBlock, toBlock }: any) => {
+        chain.logsAsked.push([fromBlock, toBlock]);
+        return [];
+      },
+    },
+    multiWrapper: {
+      defaultBatchSize: 500,
+      tryAggregate: async (_: boolean, calls: any[]) =>
+        calls.map(c => {
+          const tx = oloBookIface.parseTransaction({ data: c.callData });
+          const enc = (v: unknown[]) =>
+            oloBookIface.encodeFunctionResult(tx.name, v);
+          let ret: string;
+          if (tx.name === 'marketCount') ret = enc([chain.marketCount]);
+          else if (tx.name === 'configOf') ret = enc([chain.configOf]);
+          else {
+            const key = [tx.name, ...tx.args.map(String)]
+              .join(':')
+              .toLowerCase();
+            const w = chain.words.get(key) ?? 0n;
+            ret = tx.name === 'batchOf' ? enc([w, 0n]) : enc([w]);
+          }
+          return {
+            success: true,
+            returnData: c.decodeFunction({ success: true, returnData: ret }),
+          };
+        }),
+    },
+  } as any;
+}
+
+const params: DexParams = {
+  book: BOOK,
+  router: MAKER,
+  startBlock: 10,
+  logsBlockRange: 1_000,
+  coldStartUrl: 'https://example.invalid/v1/{chainId}/coldstart/latest',
+};
+
+function chainMatchingPackage(): Chain {
+  const words = new Map<string, bigint>([
+    [`orderword:${C1}:7`, ASK],
+    [`orderword:${C2}:3`, BID],
+    [`batchof:${C2}:${MAKER}:5`, SLOT],
+  ]);
+  return {
+    head: 150,
+    blockHash: HASH,
+    marketCount: 1,
+    configOf: C2,
+    words,
+    logsAsked: [],
+    coldStart: async () => pkg(),
+  };
+}
+
+async function generate(chain: Chain): Promise<PoolState> {
+  const pool = new OloBookEventPool(
+    'OloBook',
+    1,
+    fakeHelper(chain),
+    fakeHelper(chain).getLogger(),
+    params,
+  );
+  return (await pool.generateState(chain.head)) as PoolState;
+}
+
+describe('OloBook cold start', () => {
+  it('starts from the package and replays only the logs after it', async () => {
+    const chain = chainMatchingPackage();
+    const s = await generate(chain);
+    expect(chain.logsAsked).toEqual([[101, 150]]);
+    expect(s.markets[1].versions[1].positions[7].open).toBe(100_000_000n);
+    expect(s.markets[1].versions[2].slots[`${MAKER}_5`]).toBe(SLOT);
+  });
+
+  it('keeps the chain word where the package differs', async () => {
+    const chain = chainMatchingPackage();
+    chain.words.set(`orderword:${C2}:3`, 0n); // the bid is gone on chain
+    const s = await generate(chain);
+    expect(s.markets[1].versions[2].positions[3]).toBeUndefined();
+    expect(chain.logsAsked).toEqual([[101, 150]]);
+  });
+
+  const fallsBack = async (change: (c: Chain) => void) => {
+    const chain = chainMatchingPackage();
+    change(chain);
+    const s = await generate(chain);
+    // the full replay: from the deployment block, and nothing from the package
+    expect(chain.logsAsked[chain.logsAsked.length - 1][1]).toBe(chain.head);
+    expect(chain.logsAsked.some(([from]) => from === 10)).toBe(true);
+    expect(s.markets[1]).toBeUndefined();
+  };
+
+  it('falls back when the block hash differs (a reorged package)', () =>
+    fallsBack(c => (c.blockHash = '0x' + 'cd'.repeat(32))));
+
+  it('falls back when the chain has a market the package lacks', () =>
+    fallsBack(c => (c.marketCount = 2)));
+
+  it("falls back when a market's current config differs", () =>
+    fallsBack(c => (c.configOf = C1)));
+
+  it('falls back when the package is after the block asked', () =>
+    fallsBack(c => (c.head = 90)));
+
+  it('falls back when the package cannot be fetched', () =>
+    fallsBack(c => (c.coldStart = () => Promise.reject(new Error('404')))));
+
+  it('falls back on a malformed package', () =>
+    fallsBack(c => (c.coldStart = async () => ({ ...pkg(), chainId: 56 }))));
+});

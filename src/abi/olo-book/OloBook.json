@@ -261,6 +261,19 @@
   },
   {
     "type": "function",
+    "name": "marketCount",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint32"
+      }
+    ]
+  },
+  {
+    "type": "function",
     "name": "take",
     "constant": false,
     "payable": false,

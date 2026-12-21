@@ -57,4 +57,9 @@ export type DexParams = {
   startBlock: number;
   /** The widest eth_getLogs range the replay asks for. */
   logsBlockRange: number;
+  /**
+   * The cold-start package's URL (`{chainId}` is replaced by the chain's id);
+   * none: every cold start replays from the deployment block.
+   */
+  coldStartUrl?: string;
 };

@@ -278,11 +278,12 @@ function onBatchUpdated(state: PoolState, ev: LogDescription): boolean {
   const marketId = Number((packed >> 160n) & 0xffffffffn);
   const ver = versionOf(state, marketId, version);
   const word: bigint = ev.args.word.toBigInt();
-  setSlot(ver, slotKey(ev.args.maker, slot), word);
+  setSlotWord(ver, slotKey(ev.args.maker, slot), word);
   return true;
 }
 
-function setSlot(ver: MarketVersion, key: string, word: bigint) {
+/** A slot's main word kept, or the slot dropped when no sub-order has open units. */
+export function setSlotWord(ver: MarketVersion, key: string, word: bigint) {
   if (liveMask(word) === 0 || !slotHasOpen(word)) delete ver.slots[key];
   else ver.slots[key] = word;
 }
@@ -354,7 +355,7 @@ function onTake(state: PoolState, ev: LogDescription): boolean {
           base += units * 10n ** BigInt(q);
           records++;
         }
-        setSlot(ver, key, word);
+        setSlotWord(ver, key, word);
       }
     } else {
       throw new OloStateError(`Take: fills kind ${kind}`);
