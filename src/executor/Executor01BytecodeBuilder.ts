@@ -572,14 +572,21 @@ export class Executor01BytecodeBuilder extends ExecutorBytecodeBuilder<
         ? this.getWETHAddress(exchangeParam)
         : swap.destToken.toLowerCase();
 
-      exchangeData = this.addTokenAddressToCallData(
-        exchangeData,
-        destTokenAddr,
-      );
-      const destTokenAddrIndex = exchangeData
-        .replace('0x', '')
-        .indexOf(destTokenAddr.replace('0x', ''));
-      destTokenPos = (destTokenAddrIndex - 24) / 2;
+      if (exchangeParam.strictExchangeData) {
+        destTokenPos = this.findTokenPosInStrictCallData(
+          exchangeData,
+          destTokenAddr,
+        );
+      } else {
+        exchangeData = this.addTokenAddressToCallData(
+          exchangeData,
+          destTokenAddr,
+        );
+        const destTokenAddrIndex = exchangeData
+          .replace('0x', '')
+          .indexOf(destTokenAddr.replace('0x', ''));
+        destTokenPos = (destTokenAddrIndex - 24) / 2;
+      }
     }
 
     let fromAmountPos = 0;
