@@ -1,0 +1,57 @@
+import { DexParams } from './types';
+import { DexConfigMap } from '../../types';
+import { Network } from '../../constants';
+
+// Addresses: https://docs.limitorder.org ("Supported networks"). The book and
+// the router have the same address on every chain. `logsBlockRange` is the
+// first eth_getLogs range of the replay; the replay halves it when a provider
+// refuses it.
+const BOOK = '0xBF6fF6396D192a8e34F986203E745A95CF34b780';
+const ROUTER = '0x7d15464853D6c4F3f26cE7282e1E6EE43D0ac21E';
+
+export const OloBookConfig: DexConfigMap<DexParams> = {
+  OloBook: {
+    [Network.MAINNET]: {
+      book: BOOK,
+      router: ROUTER,
+      startBlock: 26_577_164,
+      logsBlockRange: 10_000,
+    },
+    [Network.BSC]: {
+      book: BOOK,
+      router: ROUTER,
+      startBlock: 137_923_465,
+      logsBlockRange: 100_000,
+    },
+    [Network.BASE]: {
+      book: BOOK,
+      router: ROUTER,
+      startBlock: 67_210_230,
+      logsBlockRange: 100_000,
+    },
+  },
+};
+
+// Gas, from the router's benchmarks (limitorder-org/v1-periphery,
+// docs/OLO_ROUTER.md, "Gas"): a swap of one order costs about 78.8k, each
+// further order about 6.2k; an entry the walk reads without filling it about
+// 2.7k. A batch sub-order after the first of its slot costs less (its slot's
+// word is read once).
+export const GAS = {
+  SWAP_BASE: 75_000,
+  POOL_FILL: 6_200,
+  SUB_FILL_FIRST_OF_SLOT: 6_200,
+  SUB_FILL_SAME_SLOT: 2_000,
+  ENTRY_READ: 2_700,
+};
+
+// Orders listed after the last one the quote fills, in case the front ones
+// move before the transaction lands. A base-mode take never reads them unless
+// it needs them; a quote-mode take reads every entry.
+export const BACKUP_ENTRIES = 4;
+// An amount is priced only when the take spends all of it but at most this
+// many basis points: orders fill in whole lots of 10^q base wei and the book
+// pulls only what fills, so the rest of an amount stays with the executor.
+export const MAX_UNSPENT_BPS = 1n;
+// The most entries one take list names (gas bound).
+export const MAX_LIST_ENTRIES = 64;

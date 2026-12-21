@@ -1,0 +1,326 @@
+[
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Placed",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "maker",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "packed"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Modified",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "maker",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "packed"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Cancelled",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "maker",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "packed"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Claimed",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "maker",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "packed"
+      },
+      {
+        "type": "uint256",
+        "name": "amount"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Ops",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "maker",
+        "indexed": true
+      },
+      {
+        "type": "bytes",
+        "name": "ops"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Take",
+    "inputs": [
+      {
+        "type": "uint48",
+        "name": "marketKey",
+        "indexed": true
+      },
+      {
+        "type": "address",
+        "name": "taker",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "packed"
+      },
+      {
+        "type": "uint256",
+        "name": "baseAmount"
+      },
+      {
+        "type": "uint256",
+        "name": "quote"
+      },
+      {
+        "type": "uint256",
+        "name": "fee"
+      },
+      {
+        "type": "bytes",
+        "name": "fills"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "BatchUpdated",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "maker",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "packed"
+      },
+      {
+        "type": "uint256",
+        "name": "word"
+      },
+      {
+        "type": "uint256",
+        "name": "set"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "MarketListed",
+    "inputs": [
+      {
+        "type": "uint32",
+        "name": "marketId",
+        "indexed": true
+      },
+      {
+        "type": "address",
+        "name": "base"
+      },
+      {
+        "type": "address",
+        "name": "quote"
+      },
+      {
+        "type": "uint256",
+        "name": "config"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "MarketConfigSet",
+    "inputs": [
+      {
+        "type": "uint32",
+        "name": "marketId",
+        "indexed": true
+      },
+      {
+        "type": "uint16",
+        "name": "version"
+      },
+      {
+        "type": "uint256",
+        "name": "config"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "orderWord",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "c"
+      },
+      {
+        "type": "uint32",
+        "name": "pos"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "batchOf",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "c"
+      },
+      {
+        "type": "address",
+        "name": "maker"
+      },
+      {
+        "type": "uint16",
+        "name": "slot"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "word"
+      },
+      {
+        "type": "uint256",
+        "name": "set"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "configOf",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint32",
+        "name": "marketId"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "take",
+    "constant": false,
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "k"
+      },
+      {
+        "type": "bytes",
+        "name": "list"
+      },
+      {
+        "type": "uint256",
+        "name": "params"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "baseAmount"
+      },
+      {
+        "type": "uint256",
+        "name": "quoteAmount"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "takeAndPay",
+    "constant": false,
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "k"
+      },
+      {
+        "type": "bytes",
+        "name": "list"
+      },
+      {
+        "type": "uint256",
+        "name": "params"
+      },
+      {
+        "type": "address",
+        "name": "to"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "baseAmount"
+      },
+      {
+        "type": "uint256",
+        "name": "quoteAmount"
+      }
+    ]
+  }
+]
