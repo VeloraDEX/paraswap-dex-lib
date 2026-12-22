@@ -12,6 +12,7 @@
 // none of them.
 import { Interface, LogDescription } from '@ethersproject/abi';
 import { Log } from '../../types';
+import { getTopicLogDecoder } from '../../lib/topic-log-decoder';
 import OloBookABI from '../../abi/olo-book/OloBook.json';
 import BrokerABI from '../../abi/olo-book/Broker.json';
 import BrokerFactoryABI from '../../abi/olo-book/BrokerFactory.json';
@@ -312,7 +313,7 @@ export function applyLog(
 
 const parse = (iface: Interface, log: Readonly<Log>) => {
   try {
-    return iface.parseLog(log);
+    return getTopicLogDecoder(iface).decode(log);
   } catch {
     return undefined; // an event pricing does not read
   }
