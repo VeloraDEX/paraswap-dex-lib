@@ -61,7 +61,8 @@ export type ColdStartPackage = {
     policy: { enabled: boolean; minEligibleFilled: string };
     /** `delegateOf(strategy)` on the clone, and the markets it allows (`marketAllowed`) when not allMarkets. */
     seat: {
-      expiry: number;
+      /** Unix seconds, a decimal string (a seat that never expires holds 2^64 - 1). */
+      expiry: string;
       generation: string;
       actions: number;
       active: boolean;
@@ -87,6 +88,10 @@ const isAddress = (a: unknown): a is string =>
   typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a);
 const isWord = (w: unknown): w is string =>
   typeof w === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(w);
+/** A uint64 given as a decimal string (or a safe integer). */
+const isUint64 = (v: unknown) =>
+  (typeof v === 'string' && /^[0-9]{1,20}$/.test(v) && BigInt(v) < 1n << 64n) ||
+  (Number.isSafeInteger(v) && (v as number) >= 0);
 const isUint = (n: unknown, bits: number): n is number =>
   Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) < 2 ** bits;
 
@@ -231,14 +236,14 @@ export function stateFromColdStart(
     const seat = s.seat;
     if (
       !seat ||
-      !isUint(seat.expiry, 64) ||
+      !isUint64(seat.expiry) ||
       !isUint(seat.actions, 16) ||
       !Array.isArray(seat.markets)
     ) {
       fail(`strategy ${strategy} seat`);
     }
     clone.seats[strategy] = {
-      expiry: seat.expiry,
+      expiry: Number(seat.expiry),
       generation: BigInt(seat.generation),
       actions: seat.actions,
       allMarkets: Boolean(seat.allMarkets),

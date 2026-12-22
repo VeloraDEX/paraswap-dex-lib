@@ -144,6 +144,47 @@ describe('OloBook cold-start package', () => {
       );
     }
   });
+
+  it('reads a seat expiry given as a decimal string, up to 2^64 - 1', () => {
+    const CLONE = '0x2222222222222222222222222222222222222222';
+    const STRATEGY = '0x3333333333333333333333333333333333333333';
+    const withExpiry = (expiry: string) =>
+      pkg({
+        brokers: [{ broker: CLONE, paused: false }],
+        strategies: [
+          {
+            strategy: STRATEGY,
+            broker: CLONE,
+            policy: { enabled: true, minEligibleFilled: '0' },
+            seat: {
+              expiry,
+              generation: '1',
+              actions: 15,
+              active: true,
+              allMarkets: true,
+              markets: [],
+            },
+            pairs: [],
+          },
+        ],
+      });
+    const never = stateFromColdStart(
+      withExpiry('18446744073709551615'),
+      expectState,
+    );
+    const seat = never.clones[CLONE].seats[STRATEGY];
+    expect(seat.expiry).toBeGreaterThan(Date.now() / 1000);
+    expect(seat.generation).toBe(1n);
+    expect(
+      stateFromColdStart(withExpiry('1700000000'), expectState).clones[CLONE]
+        .seats[STRATEGY].expiry,
+    ).toBe(1_700_000_000);
+    for (const bad of ['18446744073709551616', '-1', '1e9', '0x10', '']) {
+      expect(() => stateFromColdStart(withExpiry(bad), expectState)).toThrow(
+        ColdStartError,
+      );
+    }
+  });
 });
 
 // ------------------------------------------------------------ a fake chain
