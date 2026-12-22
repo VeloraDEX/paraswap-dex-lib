@@ -379,3 +379,45 @@ describe('OloBook event pool log fetches', () => {
     );
   });
 });
+
+describe('OloBook event pool log fetch concurrency', () => {
+  it('keeps at most four eth_getLogs in flight', async () => {
+    const addresses = Array.from(
+      { length: 75 },
+      (_, i) => '0x' + (i + 1).toString(16).padStart(40, '0'),
+    );
+    let inFlight = 0;
+    let most = 0;
+    let calls = 0;
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const helper: any = {
+      getLogger: () => quiet,
+      provider: {
+        send: async () => {
+          calls++;
+          most = Math.max(most, ++inFlight);
+          await new Promise(r => setTimeout(r, 5));
+          inFlight--;
+          return [];
+        },
+      },
+    };
+    const pool = new OloBookEventPool(
+      'OloBook',
+      1,
+      helper,
+      quiet as any,
+      {
+        book: BOOK,
+        router: MAKER,
+        startBlock: 1,
+        logsBlockRange: 10,
+        brokerFactory: MAKER,
+        flipStrategyFactory: MAKER,
+      } as DexParams,
+    );
+    await (pool as any).getLogs(addresses, 1, 100);
+    expect(calls).toBe(8);
+    expect(most).toBe(4);
+  });
+});

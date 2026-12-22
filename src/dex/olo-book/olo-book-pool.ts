@@ -32,6 +32,10 @@ import {
 const COLD_START_TIMEOUT_MS = 20_000;
 // The most addresses one eth_getLogs names (public providers cap it at 10).
 const MAX_LOG_ADDRESSES = 10;
+// The most eth_getLogs requests in flight at once.
+const MAX_LOG_REQUESTS = 4;
+// The pause before a refused range is fetched again, smaller.
+const LOG_RETRY_DELAY_MS = 500;
 
 // The whole book as one event subscriber, with the Flip to Make contracts whose
 // pairs make pending-flip liquidity: the book (every market), the two
@@ -162,7 +166,7 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
   /**
    * eth_getLogs of several addresses (ethers v5 filters by one), sorted. The
    * addresses go in groups of at most MAX_LOG_ADDRESSES: providers cap how many
-   * one request names.
+   * one request names. At most MAX_LOG_REQUESTS groups are fetched at once.
    */
   private async getLogs(
     addresses: string[],
@@ -173,17 +177,22 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
     for (let i = 0; i < addresses.length; i += MAX_LOG_ADDRESSES) {
       groups.push(addresses.slice(i, i + MAX_LOG_ADDRESSES));
     }
-    const raws: any[][] = await Promise.all(
-      groups.map(address =>
-        (this.dexHelper.provider as any).send('eth_getLogs', [
-          {
-            address,
-            fromBlock: '0x' + fromBlock.toString(16),
-            toBlock: '0x' + toBlock.toString(16),
-          },
-        ]),
-      ),
-    );
+    const raws: any[][] = [];
+    for (let i = 0; i < groups.length; i += MAX_LOG_REQUESTS) {
+      raws.push(
+        ...(await Promise.all(
+          groups.slice(i, i + MAX_LOG_REQUESTS).map(address =>
+            (this.dexHelper.provider as any).send('eth_getLogs', [
+              {
+                address,
+                fromBlock: '0x' + fromBlock.toString(16),
+                toBlock: '0x' + toBlock.toString(16),
+              },
+            ]),
+          ),
+        )),
+      );
+    }
     return raws
       .flat()
       .filter(l => !l.removed)
@@ -269,9 +278,11 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
       try {
         logs = await this.getLogs(this.addressesSubscribed, from, to);
       } catch (e) {
-        // a provider that refuses the range (too many logs or blocks): halve it
+        // a provider that refuses the range (too many logs or blocks, or a
+        // rate limit): wait, then halve it
         if (range <= 1) throw e;
         range = Math.max(1, Math.floor(range / 2));
+        await new Promise(r => setTimeout(r, LOG_RETRY_DELAY_MS));
         continue;
       }
       await this.applyLogs(state, ctx, logs, to);
