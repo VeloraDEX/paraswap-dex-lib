@@ -38,7 +38,13 @@ import {
   TOP_POOLS_STATE_TTL_MS,
 } from './config';
 import { OloBookEventPool } from './olo-book-pool';
-import { AMOUNT_LIMIT, quoteDown, TakeRefusal } from './math';
+import {
+  AMOUNT_LIMIT,
+  quoteDown,
+  simulateTake,
+  TakeOutcome,
+  TakeRefusal,
+} from './math';
 import {
   consumedOrders,
   encodeFlipsHop,
@@ -48,6 +54,7 @@ import {
   PlannedTake,
   planTake,
   takeGas,
+  toEntries,
 } from './take-list';
 
 // The router's take word (limitorder-org/v1-periphery, docs/OLO_ROUTER.md,
@@ -194,6 +201,28 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     return plan;
   }
 
+  /** The output of `amount` walked over a list as it stands, 0 when the walk refuses it or leaves too much unspent. */
+  private walkList(
+    listed: ListedOrder[],
+    buy: boolean,
+    amount: bigint,
+    feePpm: number,
+  ): bigint {
+    let outcome: TakeOutcome;
+    try {
+      outcome = simulateTake(
+        { buy, amount, quoteMode: buy, feePpm },
+        toEntries(listed),
+      );
+    } catch (e) {
+      if (e instanceof TakeRefusal) return 0n;
+      throw e;
+    }
+    const spent = buy ? outcome.quoteAmount : outcome.base;
+    if ((amount - spent) * 10_000n > amount * MAX_UNSPENT_BPS) return 0n;
+    return buy ? outcome.base : outcome.quoteAmount;
+  }
+
   /** A plan's list and flips as the transaction builder reads them back. */
   private takeData(plan: PlannedTake): Pick<OloBookData, 'list' | 'flips'> {
     const { list, offsets } = encodeTakeList(plan.listed);
@@ -260,12 +289,22 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
         plan ? (buy ? plan.outcome.base : plan.outcome.quoteAmount) : 0n;
 
       const plans = amounts.map(quote);
-      const prices = plans.map(out);
-      if (prices.every(p => p === 0n)) continue;
       const gasCost = plans.map(p => (p ? takeGas(p, GAS) : 0));
-      // the list for the largest amount that fills: it serves every smaller one
+      // the list kept in `data`: the largest amount's that fills
       let largest = plans.length - 1;
       while (largest > 0 && !plans[largest]?.outcome.fills.length) largest--;
+      const kept = plans[largest];
+      if (!kept?.outcome.fills.length) continue;
+      // An amount prices at the lower of its own plan and the walk of the kept
+      // list: a transaction builder without live state sends that list, and one
+      // with it plans the amount again, so the price holds either way.
+      const prices = plans.map((p, i) => {
+        const own = out(p);
+        if (own === 0n || i === largest) return own;
+        const viaKept = this.walkList(kept.listed, buy, amounts[i], ver.feePpm);
+        return viaKept < own ? viaKept : own;
+      });
+      if (prices.every(p => p === 0n)) continue;
 
       result.push({
         prices,

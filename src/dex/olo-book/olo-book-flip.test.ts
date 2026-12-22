@@ -715,3 +715,35 @@ describe('OloBook top pools by version', () => {
     ).toBe(2_000);
   });
 });
+
+describe('OloBook prices that the kept take list serves', () => {
+  it('prices an amount only the resting order fills at what the kept list gives it', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state, ctx } = hosted();
+    // the resting bid in fine units: 5e9 wei at q 3
+    state.markets[2].versions[1].positions[10] = {
+      ...state.markets[2].versions[1].positions[10],
+      q: 3,
+      open: 5_000_000n,
+    };
+    takeAsk(state, ctx, 100_000_000); // the flip grows the bid to units of 1e10
+    (olo.eventPool as any).setState(state, 100);
+    const weth = { address: WETH, decimals: 18 };
+    const usdc = { address: USDC, decimals: 6 };
+    const p = (await olo.getPricesVolume(
+      weth,
+      usdc,
+      [0n, 5n * 10n ** 9n, 10n ** 18n],
+      SwapSide.SELL,
+      100,
+    ))![0];
+    // 1e18 fills through the flip, and its list is the one kept
+    expect(p.prices[2]).toBeGreaterThan(0n);
+    expect(p.data.flips).toHaveLength(1);
+    // 5e9 fills only the bid as it rests, which the kept list no longer names
+    // as such (the flip coarsens it): no price
+    expect(p.prices[1]).toBe(0n);
+  });
+});
