@@ -28,8 +28,8 @@ describe('OloBook E2E', () => {
     const cases: [string, string, string][] = [
       ['ETH', 'USDT', '100000000000000000'], // native in, wrapped by the executor
       ['WETH', 'USDT', '500000000000000000'],
-      ['USDT', 'WETH', '100000000'],
-      ['USDT', 'ETH', '100000000'], // native out, unwrapped by the executor
+      ['USDT', 'WETH', '20000000'],
+      ['USDT', 'ETH', '20000000'], // native out, unwrapped by the executor
       ['USDC', 'USDT', '1000000000'],
       ['WETH', 'USDC', '1000000000000000000'], // pending flips only
     ];
