@@ -325,3 +325,57 @@ describe('OloBook cold start', () => {
   it('falls back on a malformed package', () =>
     fallsBack(c => (c.coldStart = async () => ({ ...pkg(), chainId: 56 }))));
 });
+
+describe('OloBook event pool log fetches', () => {
+  it('names at most ten addresses an eth_getLogs, and merges the groups in order', async () => {
+    const addresses = Array.from(
+      { length: 23 },
+      (_, i) => '0x' + (i + 1).toString(16).padStart(40, '0'),
+    );
+    const asked: string[][] = [];
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const helper: any = {
+      getLogger: () => quiet,
+      provider: {
+        send: async (_: string, args: any[]) => {
+          const want: string[] = args[0].address;
+          if (want.length > 10) throw new Error('too many addresses');
+          asked.push(want);
+          // one log per address, in the reverse of chain order
+          return want.map(address => {
+            const i = addresses.indexOf(address);
+            return {
+              address,
+              topics: [],
+              data: '0x',
+              blockNumber: '0x' + (100 - i).toString(16),
+              logIndex: '0x0',
+              removed: false,
+            };
+          });
+        },
+      },
+    };
+    const pool = new OloBookEventPool(
+      'OloBook',
+      1,
+      helper,
+      quiet as any,
+      {
+        book: BOOK,
+        router: MAKER,
+        startBlock: 1,
+        logsBlockRange: 10,
+        brokerFactory: MAKER,
+        flipStrategyFactory: MAKER,
+      } as DexParams,
+    );
+    const logs = await (pool as any).getLogs(addresses, 1, 100);
+    expect(asked.map(a => a.length)).toEqual([10, 10, 3]);
+    expect(asked.flat()).toEqual(addresses);
+    expect(logs).toHaveLength(23);
+    expect(logs.map((l: any) => l.blockNumber)).toEqual(
+      [...logs.map((l: any) => l.blockNumber)].sort((a, b) => a - b),
+    );
+  });
+});
