@@ -21,7 +21,9 @@ import {
   strategyFactoryIface,
   strategyIface,
 } from './book-state';
+import * as flipModule from './flip';
 import { bidAmount, simulateFlip, storedOf } from './flip';
+import { consumedOrders, pendingFlipOrders, planTake } from './take-list';
 import { quoteDown } from './math';
 import { PoolState } from './types';
 import OloRouterABI from '../../abi/olo-book/OloRouter.json';
@@ -609,5 +611,65 @@ describe('OloBook top pools without the event subscriber', () => {
     // 1.25e18, 4,500 USDC (DummyDexHelper prices a token at 1 per unit)
     expect(pools[0].liquidityUSD).toBe(4_500);
     expect(pools[0].connectorTokens[0].address).toBe(USDC);
+  });
+});
+
+describe('OloBook take plans with pending flips', () => {
+  const now = 1_000;
+
+  it('gives the resting order back when its flip leaves the list', () => {
+    const { state, ctx } = hosted();
+    takeAsk(state, ctx, 40_000_000); // the bid at 10 grows from 1e18 to 1.5e18
+    const ver = state.markets[2].versions[1];
+    const orders = consumedOrders(
+      ver,
+      false,
+      pendingFlipOrders(state, 2, false, now, 4),
+    );
+    expect(orders).toHaveLength(1);
+    expect(orders[0].flip).toBeDefined();
+    // no flip allowed: the walk takes the bid as it rests, 1e18 at position 10
+    const plan = planTake(orders, false, 10n ** 18n, 500, 4, 0);
+    expect(plan.flips).toHaveLength(0);
+    expect(plan.outcome.base).toBe(10n ** 18n);
+    expect(plan.listed[0]).toMatchObject({ kind: 'pool', pos: 10 });
+    expect(plan.listed[0].flip).toBeUndefined();
+    // with the flip: 1.5e18 fills
+    expect(
+      planTake(orders, false, 15n * 10n ** 17n, 500, 4, 16).outcome.base,
+    ).toBe(15n * 10n ** 17n);
+  });
+
+  it('prices only the first of two flips that would rest in one position', () => {
+    const { state } = hosted();
+    const strategy = STRATEGY.toLowerCase();
+    state.strategies[strategy].pairs[1] = {
+      ...state.strategies[strategy].pairs[0],
+    };
+    const order = {
+      tick: BID_TICK,
+      q: 10,
+      open: 100_000_000n,
+      filled: 0n,
+      isBid: true,
+      owner: CLONE.toLowerCase(),
+    };
+    const spy = jest
+      .spyOn(flipModule, 'simulateFlip')
+      .mockImplementation((_s, _a, _p, _n, _t, written) => {
+        written?.set('1_20', order); // both land in position 20
+        return {
+          kind: 'move',
+          bid: { pos: 20, order },
+          rest: { pos: 20, isBid: true },
+        };
+      });
+    try {
+      const flips = pendingFlipOrders(state, 2, false, now, 4);
+      expect(flips).toHaveLength(1);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

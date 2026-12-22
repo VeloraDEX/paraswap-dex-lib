@@ -25,7 +25,14 @@ export type PendingFlip = {
 };
 
 export type ListedOrder =
-  | { kind: 'pool'; pos: number; order: WalkOrder; flip?: PendingFlip }
+  | {
+      kind: 'pool';
+      pos: number;
+      order: WalkOrder;
+      flip?: PendingFlip;
+      /** A flip's leg only: the resting order at its position it replaces. */
+      replaces?: ListedOrder;
+    }
   | {
       kind: 'sub';
       maker: string;
@@ -38,9 +45,9 @@ export type ListedOrder =
 /**
  * The legs pending flips would grow on the consumed side of a market's current
  * version (asks for a buy, bids for a sell), each as the order it rests after
- * its flip. Each pair is flipped on the state alone: two flips that would land
- * in one free position are not seen (the second lands one further on chain, its
- * entry then patched by the router when it names that side).
+ * its flip. Each pair is flipped on the state alone, so two flips could rest in
+ * one free position, which on chain only the first gets: a flip that writes a
+ * position an earlier one writes is left out.
  */
 export function pendingFlipOrders(
   state: DeepReadonly<PoolState>,
@@ -50,14 +57,26 @@ export function pendingFlipOrders(
   probes: number,
 ): ListedOrder[] {
   const out: ListedOrder[] = [];
+  const taken = new Set<string>(); // the positions the flips kept write
   for (const [strategy, s] of Object.entries(state.strategies)) {
     if (!s.enabled) continue;
     for (const [id, pair] of Object.entries(s.pairs)) {
       if (pair.marketId !== marketId) continue;
       const pairId = Number(id);
-      const flip = simulateFlip(state, strategy, pairId, probes, now);
+      const written = new Map<string, unknown>();
+      const flip = simulateFlip(
+        state,
+        strategy,
+        pairId,
+        probes,
+        now,
+        written as Map<string, any>,
+      );
       const leg = buy ? flip?.ask : flip?.bid;
       if (!flip || !leg || leg.order.open === 0n) continue;
+      const writes = [...written.keys()];
+      if (writes.some(k => taken.has(k))) continue;
+      writes.forEach(k => taken.add(k));
       out.push({
         kind: 'pool',
         pos: leg.pos,
@@ -91,15 +110,24 @@ export function consumedOrders(
   buy: boolean,
   flips: ListedOrder[] = [],
 ): ListedOrder[] {
-  const flipped = new Set(flips.map(f => (f.kind === 'pool' ? f.pos : -1)));
-  const out: ListedOrder[] = [...flips];
+  const flipAt = new Map<number, ListedOrder & { kind: 'pool' }>();
+  const out: ListedOrder[] = [];
+  for (const f of flips) {
+    if (f.kind !== 'pool') continue;
+    const mine = { ...f };
+    flipAt.set(f.pos, mine);
+    out.push(mine);
+  }
   for (const [pos, o] of Object.entries(ver.positions)) {
-    if (o.isBid !== buy && o.open > 0n && !flipped.has(Number(pos))) {
-      out.push({
+    if (o.isBid !== buy && o.open > 0n) {
+      const resting: ListedOrder = {
         kind: 'pool',
         pos: Number(pos),
         order: { tick: o.tick, q: o.q, open: o.open, isBid: o.isBid },
-      });
+      };
+      const flip = flipAt.get(Number(pos));
+      if (flip) flip.replaces = resting;
+      else out.push(resting);
     }
   }
   for (const [key, word] of Object.entries(ver.slots)) {
@@ -111,16 +139,17 @@ export function consumedOrders(
       }
     }
   }
-  out.sort((a, b) => {
-    const dt = buy ? a.order.tick - b.order.tick : b.order.tick - a.order.tick;
-    if (dt) return dt;
-    if (a.order.q !== b.order.q) return b.order.q - a.order.q;
-    // a resting order before a flip's leg at the same price and unit (no flip gas)
-    if (!!a.flip !== !!b.flip) return a.flip ? 1 : -1;
-    return orderKey(a) < orderKey(b) ? -1 : 1;
-  });
-  return out;
+  return out.sort(byPrice(buy));
 }
+
+/** Best price first; within a tick, coarser units first; a resting order before a flip's leg (no flip gas). */
+const byPrice = (buy: boolean) => (a: ListedOrder, b: ListedOrder) => {
+  const dt = buy ? a.order.tick - b.order.tick : b.order.tick - a.order.tick;
+  if (dt) return dt;
+  if (a.order.q !== b.order.q) return b.order.q - a.order.q;
+  if (!!a.flip !== !!b.flip) return a.flip ? 1 : -1;
+  return orderKey(a) < orderKey(b) ? -1 : 1;
+};
 
 const orderKey = (o: ListedOrder) =>
   o.kind === 'pool'
@@ -156,19 +185,35 @@ export function planTake(
   maxFlips = Infinity,
 ): PlannedTake {
   let candidates = orders;
-  let outcome = simulateTake(
-    { buy, amount, quoteMode: buy, feePpm },
-    toEntries(candidates),
-  );
-  // too many flips: keep the first `maxFlips` that fill and walk again without the others
-  const filledFlips = outcome.fills.filter(f => candidates[f.index].flip);
-  if (filledFlips.length > maxFlips) {
-    const keep = new Set(filledFlips.slice(0, maxFlips).map(f => f.index));
-    candidates = candidates.filter((o, i) => !o.flip || keep.has(i));
+  let outcome: TakeOutcome;
+  // A flip leaves the list when it fills past the first `maxFlips` or fills
+  // nothing; one that replaced a resting order gives that order back, and the
+  // walk runs again, until no flip leaves.
+  for (;;) {
     outcome = simulateTake(
       { buy, amount, quoteMode: buy, feePpm },
       toEntries(candidates),
     );
+    const filledAt = new Set(outcome.fills.map(f => f.index));
+    const over = new Set(
+      outcome.fills
+        .filter(f => candidates[f.index].flip)
+        .slice(maxFlips)
+        .map(f => f.index),
+    );
+    const leaving = (o: ListedOrder, i: number) =>
+      !!o.flip &&
+      (over.has(i) || (!filledAt.has(i) && o.kind === 'pool' && !!o.replaces));
+    if (!candidates.some(leaving)) break;
+    candidates = candidates
+      .flatMap((o, i) =>
+        !leaving(o, i)
+          ? [o]
+          : o.kind === 'pool' && o.replaces
+          ? [o.replaces]
+          : [],
+      )
+      .sort(byPrice(buy));
   }
   const filled = new Set(outcome.fills.map(f => f.index));
   const last = outcome.fills.length
