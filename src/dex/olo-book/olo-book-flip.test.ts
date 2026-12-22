@@ -673,3 +673,45 @@ describe('OloBook take plans with pending flips', () => {
     }
   });
 });
+
+describe('OloBook top pools by version', () => {
+  it('lists each version that holds orders under its own identifier', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state } = hosted();
+    // a version 2 (a fee change) holding one bid of 1e18 at 2,000
+    const market = state.markets[2];
+    market.versions[2] = {
+      ...market.versions[1],
+      version: 2,
+      positions: {
+        30: {
+          tick: BID_TICK,
+          q: 10,
+          open: 100_000_000n,
+          filled: 0n,
+          isBid: true,
+          owner: OWNER.toLowerCase(),
+        },
+      },
+      slots: {},
+    };
+    market.currentVersion = 2;
+    jest.spyOn(olo.eventPool, 'generateState').mockResolvedValue(state);
+    (olo as any).decimals = { [WETH]: 18, [USDC]: 6 };
+    await olo.updatePoolState();
+    const pools = await olo.getTopPoolsForToken(WETH, 10);
+    expect(pools.map(p => p.poolIdentifier).sort()).toEqual([
+      'olobook_2_1',
+      'olobook_2_2',
+    ]);
+    // version 1: its pair's resting bid alone (no flips in an older version)
+    expect(
+      pools.find(p => p.poolIdentifier === 'olobook_2_1')!.liquidityUSD,
+    ).toBe(2_000);
+    expect(
+      pools.find(p => p.poolIdentifier === 'olobook_2_2')!.liquidityUSD,
+    ).toBe(2_000);
+  });
+});

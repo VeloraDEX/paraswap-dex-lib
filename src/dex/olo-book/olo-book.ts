@@ -443,12 +443,13 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     if (!state) return [];
     const token = tokenAddress.toLowerCase();
     const pools: PoolLiquidity[] = [];
+    // one pool per version, as pricing identifies them
     for (const market of Object.values(state.markets)) {
       if (market.proprietary) continue;
       if (market.base !== token && market.quote !== token) continue;
-      let baseHeld = 0n; // the asks' base
-      let quoteHeld = 0n; // the bids' quote
       for (const ver of Object.values(market.versions)) {
+        let baseHeld = 0n; // the asks' base
+        let quoteHeld = 0n; // the bids' quote
         for (const o of this.ordersFor(state, market, ver, true)) {
           baseHeld += o.order.open * 10n ** BigInt(o.order.q);
         }
@@ -458,46 +459,43 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
             o.order.tick,
           );
         }
+        if (baseHeld === 0n && quoteHeld === 0n) continue;
+        const [baseDec, quoteDec] = await this.getDecimals([
+          market.base,
+          market.quote,
+        ]);
+        const [baseUSD, quoteUSD] = await Promise.all([
+          this.dexHelper.getTokenUSDPrice(
+            { address: market.base, decimals: baseDec },
+            baseHeld,
+          ),
+          this.dexHelper.getTokenUSDPrice(
+            { address: market.quote, decimals: quoteDec },
+            quoteHeld,
+          ),
+        ]);
+        const isBase = market.base === token;
+        pools.push({
+          exchange: this.dexKey,
+          address: this.params.router,
+          poolIdentifier: this.poolIdentifier(market.marketId, ver.version),
+          connectorTokens: [
+            isBase
+              ? {
+                  address: market.quote,
+                  decimals: quoteDec,
+                  liquidityUSD: baseUSD,
+                }
+              : {
+                  address: market.base,
+                  decimals: baseDec,
+                  liquidityUSD: quoteUSD,
+                },
+          ],
+          // token -> connector consumes the other side's orders
+          liquidityUSD: isBase ? quoteUSD : baseUSD,
+        });
       }
-      if (baseHeld === 0n && quoteHeld === 0n) continue;
-      const [baseDec, quoteDec] = await this.getDecimals([
-        market.base,
-        market.quote,
-      ]);
-      const [baseUSD, quoteUSD] = await Promise.all([
-        this.dexHelper.getTokenUSDPrice(
-          { address: market.base, decimals: baseDec },
-          baseHeld,
-        ),
-        this.dexHelper.getTokenUSDPrice(
-          { address: market.quote, decimals: quoteDec },
-          quoteHeld,
-        ),
-      ]);
-      const isBase = market.base === token;
-      pools.push({
-        exchange: this.dexKey,
-        address: this.params.router,
-        poolIdentifier: this.poolIdentifier(
-          market.marketId,
-          market.currentVersion,
-        ),
-        connectorTokens: [
-          isBase
-            ? {
-                address: market.quote,
-                decimals: quoteDec,
-                liquidityUSD: baseUSD,
-              }
-            : {
-                address: market.base,
-                decimals: baseDec,
-                liquidityUSD: quoteUSD,
-              },
-        ],
-        // token -> connector consumes the other side's orders
-        liquidityUSD: isBase ? quoteUSD : baseUSD,
-      });
     }
     return pools
       .sort((a, b) => b.liquidityUSD - a.liquidityUSD)
