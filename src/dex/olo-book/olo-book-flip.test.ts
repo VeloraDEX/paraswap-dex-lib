@@ -582,3 +582,32 @@ describe('OloBook event pool follows new clones and strategies', () => {
     expect(asked[0]).toEqual([BOOK, BF, SF].map(a => a.toLowerCase()));
   });
 });
+
+describe('OloBook top pools without the event subscriber', () => {
+  it('builds the state itself once, and counts pending flips as liquidity', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state, ctx } = hosted();
+    takeAsk(state, ctx, 100_000_000); // 2,500 USDC waiting to flip into the bid
+    // the pool tracker's service: no block manager, the subscriber never initialized
+    expect(olo.eventPool.getStaleState()).toBeNull();
+    const generate = jest
+      .spyOn(olo.eventPool, 'generateState')
+      .mockResolvedValue(state);
+    (olo as any).decimals = { [WETH]: 18, [USDC]: 6 };
+
+    await olo.updatePoolState();
+    const [pools] = await Promise.all([
+      olo.getTopPoolsForToken(WETH, 10),
+      olo.getTopPoolsForToken(USDC, 10),
+    ]);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(pools.length).toBe(1);
+    expect(pools[0].poolIdentifier).toBe('olobook_2_1');
+    // WETH -> USDC takes the bid: 1e18 resting at 2,000 plus the flip's
+    // 1.25e18, 4,500 USDC (DummyDexHelper prices a token at 1 per unit)
+    expect(pools[0].liquidityUSD).toBe(4_500);
+    expect(pools[0].connectorTokens[0].address).toBe(USDC);
+  });
+});

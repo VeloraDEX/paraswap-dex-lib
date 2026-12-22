@@ -90,3 +90,6 @@ export const BACKUP_ENTRIES = 4;
 export const MAX_UNSPENT_BPS = 1n;
 // The most entries one take list names (gas bound).
 export const MAX_LIST_ENTRIES = 64;
+// How long getTopPoolsForToken keeps a state it built itself (on a service
+// without the event subscriber).
+export const TOP_POOLS_STATE_TTL_MS = 5 * 60 * 1000;

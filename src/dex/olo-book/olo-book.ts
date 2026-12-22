@@ -35,6 +35,7 @@ import {
   MAX_UNSPENT_BPS,
   OloBookConfig,
   SEAT_EXPIRY_MARGIN_S,
+  TOP_POOLS_STATE_TTL_MS,
 } from './config';
 import { OloBookEventPool } from './olo-book-pool';
 import { AMOUNT_LIMIT, quoteDown, TakeRefusal } from './math';
@@ -400,13 +401,45 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     return plan?.outcome.fills.length ? this.takeData(plan) : undefined;
   }
 
-  async updatePoolState(): Promise<void> {}
+  // The pool tracker calls updatePoolState and getTopPoolsForToken on a
+  // service without a block manager, where the event subscriber is never
+  // initialized and holds no state. There the state is built straight from
+  // the chain, as a cold start builds it (the cold-start package, else the
+  // replay; then the chain check), and kept for TOP_POOLS_STATE_TTL_MS.
+  private topPoolsState?: { state: DeepReadonly<PoolState>; at: number };
+  private topPoolsBuild?: Promise<DeepReadonly<PoolState>>;
+
+  private async poolsState(): Promise<DeepReadonly<PoolState> | null> {
+    const live = this.eventPool.getStaleState();
+    if (live) return live;
+    const kept = this.topPoolsState;
+    if (kept && Date.now() - kept.at < TOP_POOLS_STATE_TTL_MS)
+      return kept.state;
+    try {
+      this.topPoolsBuild ??= this.eventPool.generateState('latest');
+      const state = await this.topPoolsBuild;
+      this.topPoolsState = { state, at: Date.now() };
+      return state;
+    } catch (e) {
+      this.logger.error(
+        `${this.dexKey}: building the state for top pools failed`,
+        e,
+      );
+      return kept?.state ?? null;
+    } finally {
+      this.topPoolsBuild = undefined;
+    }
+  }
+
+  async updatePoolState(): Promise<void> {
+    await this.poolsState();
+  }
 
   async getTopPoolsForToken(
     tokenAddress: Address,
     limit: number,
   ): Promise<PoolLiquidity[]> {
-    const state = this.eventPool.getStaleState();
+    const state = await this.poolsState();
     if (!state) return [];
     const token = tokenAddress.toLowerCase();
     const pools: PoolLiquidity[] = [];
