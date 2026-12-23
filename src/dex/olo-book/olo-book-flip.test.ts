@@ -746,4 +746,30 @@ describe('OloBook prices that the kept take list serves', () => {
     // as such (the flip coarsens it): no price
     expect(p.prices[1]).toBe(0n);
   });
+
+  it('prices the unit at what the kept take list serves', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state, ctx } = hosted();
+    state.markets[2].versions[1].positions[10] = {
+      ...state.markets[2].versions[1].positions[10],
+      q: 3,
+      open: 5_000_000n,
+    };
+    takeAsk(state, ctx, 100_000_000);
+    (olo.eventPool as any).setState(state, 100);
+    const p = (await olo.getPricesVolume(
+      { address: WETH, decimals: 18 },
+      { address: USDC, decimals: 6 },
+      [0n, 5n * 10n ** 9n],
+      SwapSide.SELL,
+      100,
+    ))![0];
+    // the kept list is 5e9's: the bid as it rests, no flip
+    expect(p.prices[1]).toBeGreaterThan(0n);
+    expect(p.data.flips).toBeUndefined();
+    // one WETH fills only through the flip, which that list does not run
+    expect(p.unit).toBe(0n);
+  });
 });

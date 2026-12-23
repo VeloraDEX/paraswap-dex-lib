@@ -295,20 +295,22 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
       while (largest > 0 && !plans[largest]?.outcome.fills.length) largest--;
       const kept = plans[largest];
       if (!kept?.outcome.fills.length) continue;
-      // An amount prices at the lower of its own plan and the walk of the kept
-      // list: a transaction builder without live state sends that list, and one
+      // An amount (the unit amount too) prices at the lower of its own plan
+      // and the walk of the kept list: a transaction builder without live state sends that list, and one
       // with it plans the amount again, so the price holds either way.
-      const prices = plans.map((p, i) => {
-        const own = out(p);
-        if (own === 0n || i === largest) return own;
-        const viaKept = this.walkList(kept.listed, buy, amounts[i], ver.feePpm);
+      const served = (amount: bigint, own: bigint) => {
+        if (own === 0n) return own;
+        const viaKept = this.walkList(kept.listed, buy, amount, ver.feePpm);
         return viaKept < own ? viaKept : own;
-      });
+      };
+      const prices = plans.map((p, i) =>
+        i === largest ? out(p) : served(amounts[i], out(p)),
+      );
       if (prices.every(p => p === 0n)) continue;
 
       result.push({
         prices,
-        unit: out(quote(unitAmount)),
+        unit: served(unitAmount, out(quote(unitAmount))),
         data: {
           marketId: market.marketId,
           version: ver.version,
