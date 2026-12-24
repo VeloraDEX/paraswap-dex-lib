@@ -799,3 +799,46 @@ describe('OloBook calldata gas cost', () => {
     expect(cost[2]).toBe(0);
   });
 });
+
+describe('OloBook top pools and tokens without decimals', () => {
+  it('leaves out a market whose token has no readable decimals, and keeps the others', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state } = hosted();
+    // anyone lists a market: WETH against a contract without decimals()
+    const BAD = '0x8888888888888888888888888888888888888888';
+    state.markets[3] = {
+      ...state.markets[2],
+      marketId: 3,
+      quote: BAD,
+      versions: {
+        1: {
+          ...state.markets[2].versions[1],
+          positions: { ...state.markets[2].versions[1].positions },
+        },
+      },
+    };
+    jest.spyOn(olo.eventPool, 'generateState').mockResolvedValue(state);
+    const asked: string[] = [];
+    (dexHelper.multiWrapper as any).tryAggregate = async (
+      _mandatory: boolean,
+      calls: any[],
+    ) =>
+      calls.map(c => {
+        asked.push(c.target);
+        if (c.target === BAD) return { success: false };
+        const hex = (n: number) => '0x' + n.toString(16).padStart(64, '0');
+        return {
+          success: true,
+          returnData: c.decodeFunction(hex(c.target === WETH ? 18 : 6)),
+        };
+      });
+    await olo.updatePoolState();
+    const pools = await olo.getTopPoolsForToken(WETH, 10);
+    expect(pools.map(p => p.poolIdentifier)).toEqual(['olobook_2_1']);
+    // the unreadable token is remembered, not asked again
+    await olo.getTopPoolsForToken(WETH, 10);
+    expect(asked.filter(a => a === BAD)).toHaveLength(1);
+  });
+});

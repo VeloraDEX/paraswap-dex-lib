@@ -91,7 +91,8 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
   readonly params: DexParams;
   logger: Logger;
 
-  private decimals: Record<string, number> = {};
+  /** token -> its decimals, null for a token whose `decimals()` cannot be read. */
+  private decimals: Record<string, number | null> = {};
 
   constructor(
     readonly network: Network,
@@ -507,6 +508,8 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
           market.base,
           market.quote,
         ]);
+        // anyone lists a market: one whose token has no readable decimals is left out
+        if (baseDec === null || quoteDec === null) continue;
         const [baseUSD, quoteUSD] = await Promise.all([
           this.dexHelper.getTokenUSDPrice(
             { address: market.base, decimals: baseDec },
@@ -549,23 +552,43 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     'function decimals() view returns (uint8)',
   ]);
 
-  private async getDecimals(tokens: Address[]): Promise<number[]> {
-    const missing = tokens.filter(t => this.decimals[t] === undefined);
+  /**
+   * Each token's decimals, null where `decimals()` reverts or returns no
+   * uint8 (remembered: such a token is not asked again). One token's failure
+   * does not fail the others' read.
+   */
+  private async getDecimals(tokens: Address[]): Promise<(number | null)[]> {
+    const missing = [
+      ...new Set(tokens.filter(t => this.decimals[t] === undefined)),
+    ];
     if (missing.length) {
-      const res = await this.dexHelper.multiWrapper.aggregate<number>(
+      const res = await this.dexHelper.multiWrapper.tryAggregate<number | null>(
+        false,
         missing.map(t => ({
           target: t,
           callData: this.erc20Iface.encodeFunctionData('decimals'),
-          decodeFunction: (r: any) =>
-            Number(
-              this.erc20Iface.decodeFunctionResult(
-                'decimals',
-                typeof r === 'string' ? r : r.returnData,
-              )[0],
-            ),
+          decodeFunction: (r: any) => {
+            try {
+              const n = Number(
+                this.erc20Iface.decodeFunctionResult(
+                  'decimals',
+                  typeof r === 'string' ? r : r.returnData,
+                )[0],
+              );
+              return Number.isInteger(n) && n >= 0 && n <= 77 ? n : null;
+            } catch {
+              return null;
+            }
+          },
         })),
+        undefined,
+        this.dexHelper.multiWrapper.defaultBatchSize,
+        false,
       );
-      missing.forEach((t, i) => (this.decimals[t] = res[i]));
+      missing.forEach(
+        (t, i) =>
+          (this.decimals[t] = res[i].success ? res[i].returnData : null),
+      );
     }
     return tokens.map(t => this.decimals[t]);
   }
