@@ -244,7 +244,22 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
     }
     const state = emptyState();
     await this.replay(state, this.params.startBlock, toBlock);
-    await this.checkWithChain(state, toBlock);
+    // The replay alone gives the book; the chain check is a second reading of
+    // it. A long replay can end after the node stopped serving `toBlock`'s
+    // state (one that keeps only recent state): the check then cannot be read,
+    // and the replayed state is kept as it is, so that the pool starts, where
+    // failing would replay it all again for an older block still.
+    try {
+      await this.checkWithChain(state, toBlock);
+    } catch (e) {
+      this.logger.warn(
+        `${
+          this.parentName
+        }: the chain check at block ${toBlock} could not be read (${
+          (e as Error).message
+        }): the replayed state is kept unchecked`,
+      );
+    }
     return state;
   }
 

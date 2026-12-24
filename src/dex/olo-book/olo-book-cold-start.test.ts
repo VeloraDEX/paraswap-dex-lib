@@ -204,6 +204,8 @@ type Chain = {
   /** Whether an eth_getLogs call (counted from 0) of this many blocks is refused. */
   refuseLogs?: (call: number, blocks: number) => boolean;
   logCalls?: number;
+  /** The node no longer serves the state the reads are made at. */
+  readsFail?: boolean;
 };
 
 function fakeHelper(chain: Chain) {
@@ -231,6 +233,7 @@ function fakeHelper(chain: Chain) {
       defaultBatchSize: 500,
       tryAggregate: async (_: boolean, calls: any[]) =>
         calls.map(c => {
+          if (chain.readsFail) throw new Error('missing trie node');
           const word = (a?: string) => ({
             success: true,
             returnData: c.decodeFunction({
@@ -563,5 +566,27 @@ describe('OloBook replay log ranges', () => {
     // a block refused every time fails it
     const failing = replayed({ head: 1_009, refuseLogs: () => true });
     await expect(generate(failing)).rejects.toThrow('refused');
+  });
+});
+
+describe("OloBook replay on a node without the block's state", () => {
+  it('keeps the replayed state when the chain check cannot be read', async () => {
+    const chain: Chain = {
+      ...chainMatchingPackage(),
+      coldStart: () => Promise.reject(new Error('no package')),
+      readsFail: true,
+    };
+    const s = await generate(chain);
+    expect(chain.logsAsked[0][0]).toBe(10);
+    expect(chain.logsAsked[chain.logsAsked.length - 1][1]).toBe(chain.head);
+    expect(s.markets).toEqual({});
+  });
+
+  it('does not keep a package it could not check', async () => {
+    const chain: Chain = { ...chainMatchingPackage(), readsFail: true };
+    const s = await generate(chain);
+    // the package is dropped for the full replay
+    expect(chain.logsAsked.some(([from]) => from === 10)).toBe(true);
+    expect(s.markets[1]).toBeUndefined();
   });
 });
