@@ -36,8 +36,13 @@ const COLD_START_TIMEOUT_MS = 20_000;
 const MAX_LOG_ADDRESSES = 10;
 // The most eth_getLogs requests in flight at once.
 const MAX_LOG_REQUESTS = 4;
-// The pause before a refused range is fetched again, smaller.
+// The pause before a refused range is fetched again, smaller; it grows with
+// each refusal in a row, up to eight times.
 const LOG_RETRY_DELAY_MS = 500;
+// The fetches in a row that a halved range must pass before it doubles again.
+const LOG_RANGE_REGROW_AFTER = 4;
+// The refusals in a row a range of one block may meet before the replay fails.
+const LOG_SINGLE_BLOCK_RETRIES = 5;
 
 // The whole book as one event subscriber, with the Flip to Make contracts whose
 // pairs make pending-flip liquidity: the book (every market), the two
@@ -73,6 +78,9 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
       params.flipStrategyFactory,
     ].map(a => a.toLowerCase());
   }
+
+  /** The pause before a refused log range is fetched again (LOG_RETRY_DELAY_MS). */
+  protected logRetryDelayMs = LOG_RETRY_DELAY_MS;
 
   private context() {
     return new ReduceContext(this.params);
@@ -352,19 +360,37 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
         ...Object.keys(state.strategies),
       ]),
     ];
-    let range = this.params.logsBlockRange;
+    // A provider refuses a range for its size (too many blocks or logs) or
+    // for a passing reason (a rate limit, a timeout), and the two cannot be
+    // told apart: a refused range is halved after a pause, and doubles again,
+    // up to the configured one, once LOG_RANGE_REGROW_AFTER fetches in a row
+    // have passed. So a passing error slows a few requests, not the rest of
+    // the replay. A single block is tried LOG_SINGLE_BLOCK_RETRIES times more.
+    const most = this.params.logsBlockRange;
+    let range = most;
+    let refused = 0; // in a row
+    let refusedSingle = 0; // in a row, at one block
+    let passed = 0;
     while (from <= toBlock) {
       const to = Math.min(from + range - 1, toBlock);
       let logs: Log[];
       try {
         logs = await this.getLogs(this.addressesSubscribed, from, to);
       } catch (e) {
-        // a provider that refuses the range (too many logs or blocks, or a
-        // rate limit): wait, then halve it
-        if (range <= 1) throw e;
+        refused++;
+        passed = 0;
+        if (range <= 1 && ++refusedSingle > LOG_SINGLE_BLOCK_RETRIES) throw e;
         range = Math.max(1, Math.floor(range / 2));
-        await new Promise(r => setTimeout(r, LOG_RETRY_DELAY_MS));
+        await new Promise(r =>
+          setTimeout(r, this.logRetryDelayMs * Math.min(refused, 8)),
+        );
         continue;
+      }
+      refused = 0;
+      refusedSingle = 0;
+      if (++passed >= LOG_RANGE_REGROW_AFTER && range < most) {
+        range = Math.min(most, range * 2);
+        passed = 0;
       }
       await this.applyLogs(state, ctx, logs, to);
       from = to + 1;

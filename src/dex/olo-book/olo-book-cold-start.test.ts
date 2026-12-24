@@ -201,6 +201,9 @@ type Chain = {
   implementation?: string;
   strategyOf?: Record<string, string>;
   code?: Record<string, string>;
+  /** Whether an eth_getLogs call (counted from 0) of this many blocks is refused. */
+  refuseLogs?: (call: number, blocks: number) => boolean;
+  logCalls?: number;
 };
 
 function fakeHelper(chain: Chain) {
@@ -214,6 +217,9 @@ function fakeHelper(chain: Chain) {
       getCode: async (a: string) => chain.code?.[a.toLowerCase()] ?? '0x',
       send: async (method: string, args: any[]) => {
         if (method !== 'eth_getLogs') throw new Error(method);
+        const call = (chain.logCalls = (chain.logCalls ?? -1) + 1);
+        const blocks = Number(args[0].toBlock) - Number(args[0].fromBlock) + 1;
+        if (chain.refuseLogs?.(call, blocks)) throw new Error('refused');
         chain.logsAsked.push([
           Number(args[0].fromBlock),
           Number(args[0].toBlock),
@@ -298,6 +304,7 @@ async function generate(chain: Chain): Promise<PoolState> {
     fakeHelper(chain).getLogger(),
     params,
   );
+  (pool as any).logRetryDelayMs = 0;
   return (await pool.generateState(chain.head)) as PoolState;
 }
 
@@ -507,5 +514,54 @@ describe('OloBook event pool log fetch concurrency', () => {
     await (pool as any).getLogs(addresses, 1, 100);
     expect(calls).toBe(8);
     expect(most).toBe(4);
+  });
+});
+
+describe('OloBook replay log ranges', () => {
+  const replayed = (over: Partial<Chain>): Chain => ({
+    ...chainMatchingPackage(),
+    marketCount: 0,
+    coldStart: () => Promise.reject(new Error('no package')),
+    ...over,
+  });
+  const sizes = (chain: Chain) => chain.logsAsked.map(([a, b]) => b - a + 1);
+
+  it('halves a refused range and grows it back after fetches that pass', async () => {
+    // the first three requests are refused (a rate limit): 1,000 -> 125 blocks
+    const chain = replayed({ head: 20_009, refuseLogs: call => call < 3 });
+    await generate(chain);
+    const asked = sizes(chain);
+    expect(asked.slice(0, 4)).toEqual([125, 125, 125, 125]);
+    // four fetches pass, the range doubles; and again, back to the configured one
+    expect(asked.slice(4, 8)).toEqual([250, 250, 250, 250]);
+    expect(asked.slice(8, 12)).toEqual([500, 500, 500, 500]);
+    expect(asked[12]).toBe(1_000);
+    expect(Math.max(...asked)).toBe(1_000);
+    // every block once, in order
+    expect(chain.logsAsked[0][0]).toBe(10);
+    chain.logsAsked.forEach(([from], i) => {
+      if (i) expect(from).toBe(chain.logsAsked[i - 1][1] + 1);
+    });
+    expect(chain.logsAsked[chain.logsAsked.length - 1][1]).toBe(20_009);
+  });
+
+  it('stays below a range the provider keeps refusing', async () => {
+    const chain = replayed({
+      head: 5_009,
+      refuseLogs: (_, blocks) => blocks > 500,
+    });
+    await generate(chain);
+    expect(Math.max(...sizes(chain))).toBe(500);
+    expect(chain.logsAsked[chain.logsAsked.length - 1][1]).toBe(5_009);
+  });
+
+  it('tries a single block again before it fails the replay', async () => {
+    // refused down to one block (nine halvings), then five times at it
+    const passing = replayed({ head: 1_009, refuseLogs: call => call < 14 });
+    await generate(passing);
+    expect(passing.logsAsked[0]).toEqual([10, 10]);
+    // a block refused every time fails it
+    const failing = replayed({ head: 1_009, refuseLogs: () => true });
+    await expect(generate(failing)).rejects.toThrow('refused');
   });
 });
