@@ -333,15 +333,17 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     const { list, flips } = poolPrices.data;
     const listBytes = (list.length - 2) / 2;
     const flipBytes = flips?.length ? 1 + 80 + 38 * flips.length : 0;
-    return (
+    const cost =
       CALLDATA_GAS_COST.DEX_OVERHEAD +
       CALLDATA_GAS_COST.FULL_WORD * 2 +
       CALLDATA_GAS_COST.AMOUNT +
       CALLDATA_GAS_COST.ADDRESS +
       CALLDATA_GAS_COST.OFFSET_SMALL +
       CALLDATA_GAS_COST.LENGTH_SMALL +
-      (listBytes + flipBytes) * CALLDATA_GAS_COST.NONZERO_BYTE
-    );
+      (listBytes + flipBytes) * CALLDATA_GAS_COST.NONZERO_BYTE;
+    // one cost per amount, as `gasCost` is (the pricing helper adds them by
+    // index on rollups): the kept list's, and none where the amount has no price
+    return poolPrices.prices.map(p => (p === 0n ? 0 : cost));
   }
 
   // V5 only; this integration is V6 (getDexParam).

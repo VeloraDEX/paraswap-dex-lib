@@ -773,3 +773,29 @@ describe('OloBook prices that the kept take list serves', () => {
     expect(p.unit).toBe(0n);
   });
 });
+
+describe('OloBook calldata gas cost', () => {
+  it('gives one cost per amount, as the gas cost is, and none where there is no price', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state, ctx } = hosted();
+    takeAsk(state, ctx, 100_000_000);
+    (olo.eventPool as any).setState(state, 100);
+    const p = (await olo.getPricesVolume(
+      { address: WETH, decimals: 18 },
+      { address: USDC, decimals: 6 },
+      [0n, 10n ** 18n, 3n * 10n ** 18n], // the last is past the book's depth
+      SwapSide.SELL,
+      100,
+    ))![0];
+    expect(p.prices.map(x => x > 0n)).toEqual([false, true, false]);
+    const cost = olo.getCalldataGasCost(p) as number[];
+    // the pricing helper adds the two by index on rollups
+    expect(Array.isArray(p.gasCost)).toBe(true);
+    expect(cost).toHaveLength((p.gasCost as number[]).length);
+    expect(cost[0]).toBe(0);
+    expect(cost[1]).toBeGreaterThan(0);
+    expect(cost[2]).toBe(0);
+  });
+});
