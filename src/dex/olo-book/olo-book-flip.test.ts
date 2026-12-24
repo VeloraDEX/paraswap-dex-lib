@@ -962,3 +962,142 @@ describe('OloBook pairs still in an older market version', () => {
     expect(buys.map(p => p.poolIdentifiers![0])).toEqual(['olobook_2_1']);
   });
 });
+
+describe('OloBook event pool: a clone created in an update of several blocks', () => {
+  /** A chain where blocks 5 to 7 create a clone and its strategy, host a pair and pause the clone. */
+  async function scene(managerLatest: number) {
+    const { OloBookEventPool } = await import('./olo-book-pool');
+    const hashOf = (n: number) => '0x' + n.toString(16).padStart(64, '0');
+    const at = (l: Log, blockNumber: number): Log => ({
+      ...l,
+      blockNumber,
+      blockHash: hashOf(blockNumber),
+    });
+    const leg = (tick: number, isBid: boolean, pos: number) =>
+      packed({ tick, isBid, q: 10, amount: 10n ** 18n, pos });
+    // block 5: the clone and its strategy are created
+    const created = [
+      at(
+        log(
+          SF,
+          strategyFactoryIface,
+          'StrategyCreated',
+          [OWNER, CLONE, STRATEGY],
+          true,
+        ),
+        5,
+      ),
+      at(log(BF, brokerFactoryIface, 'BrokerCreated', [OWNER, CLONE]), 5),
+    ];
+    const theirs5 = [
+      at(
+        log(CLONE, brokerIface, 'DelegateAdded', [
+          STRATEGY,
+          seat(FAR, 15, true),
+        ]),
+        5,
+      ),
+      at(log(STRATEGY, strategyIface, 'PolicySet', [[true, 0n]]), 5),
+    ];
+    // block 6: the pair is hosted (the book's logs, then the strategy's)
+    const placed = [
+      at(book('Placed', [CLONE, leg(BID_TICK, true, 10)], true), 6),
+      at(book('Placed', [CLONE, leg(ASK_TICK, false, 11)]), 6),
+    ];
+    const pairSet = at(
+      log(STRATEGY, strategyIface, 'PairSet', [0, pairWord(10, 11)]),
+      6,
+    );
+    // block 7: the clone is paused; the update has no other log of that block
+    const paused = at(log(CLONE, brokerIface, 'PausedSet', [true], true), 7);
+    const chain = [...created, ...theirs5, ...placed, pairSet, paused];
+
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const helper: any = {
+      getLogger: () => quiet,
+      config: { isSlave: false, data: { network: 1 } },
+      blockManager: {
+        getLatestBlockNumber: () => managerLatest,
+        subscribeToLogs() {},
+      },
+      provider: {
+        send: async (_: string, args: any[]) => {
+          const want = (args[0].address as string[]).map(a => a.toLowerCase());
+          const from = Number(args[0].fromBlock);
+          const to = Number(args[0].toBlock);
+          return chain
+            .filter(
+              l =>
+                want.includes(l.address.toLowerCase()) &&
+                l.blockNumber >= from &&
+                l.blockNumber <= to,
+            )
+            .map(l => ({
+              ...l,
+              blockNumber: '0x' + l.blockNumber.toString(16),
+              logIndex: '0x' + l.logIndex.toString(16),
+            }));
+        },
+      },
+    };
+    const pool = new OloBookEventPool('OloBook', 1, helper, quiet as any, {
+      book: BOOK,
+      router: OWNER,
+      startBlock: 1,
+      logsBlockRange: 10,
+      brokerFactory: BF,
+      flipStrategyFactory: SF,
+    });
+    const listed = emptyState();
+    applyLog(
+      listed,
+      book('MarketListed', [2, WETH, USDC, C1], true),
+      new ReduceContext({
+        book: BOOK,
+        brokerFactory: BF,
+        flipStrategyFactory: SF,
+      }),
+    );
+    pool.setState(listed, 4);
+
+    const headers = (...blocks: number[]) =>
+      Object.fromEntries(
+        blocks.map(n => [n, { number: n, hash: hashOf(n) }]),
+      ) as any;
+    return { pool, chain, created, placed, headers };
+  }
+  const strategy = STRATEGY.toLowerCase();
+
+  it("applies the clone's and the strategy's logs of the update's later blocks", async () => {
+    // the block manager has fetched the update's logs but not applied them
+    const { pool, created, placed, headers } = await scene(4);
+    // one update of blocks 5 to 7, with the logs of the addresses subscribed
+    // when it was fetched: the book and the factories
+    await pool.update([...created, ...placed], headers(5, 6, 7));
+
+    const state = pool.getStaleState()!;
+    expect(state.clones[CLONE.toLowerCase()].seats[strategy].actions).toBe(15);
+    expect(state.strategies[strategy].enabled).toBe(true);
+    // block 6: the strategy's PairSet, which the update did not carry
+    expect(state.strategies[strategy].pairs[0]).toBeDefined();
+    expect(state.bindings[bindingKey(STRATEGY, 2, 1, 10)]).toBe(0);
+    // block 7: the clone's pause, in a block the update has no log of
+    expect(state.clones[CLONE.toLowerCase()].paused).toBe(true);
+    expect(pool.getStateBlockNumber()).toBe(7);
+  });
+
+  it('drops the logs fetched ahead of blocks a reorg removes', async () => {
+    // the block manager is at block 7 when the update of block 5 is applied
+    const { pool, chain, created, placed, headers } = await scene(7);
+    await pool.update([...created], headers(5));
+    expect(pool.getStaleState()!.strategies[strategy].pairs[0]).toBeUndefined();
+    // blocks 6 and 7 are reorged out: the new block 6 hosts no pair, and the
+    // clone is not paused
+    pool.rollback(5);
+    chain.splice(0, chain.length);
+    await pool.update([...placed], headers(6));
+    const state = pool.getStaleState()!;
+    expect(state.strategies[strategy].pairs[0]).toBeUndefined();
+    expect(state.clones[CLONE.toLowerCase()].paused).toBe(false);
+  });
+});

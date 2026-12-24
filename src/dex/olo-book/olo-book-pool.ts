@@ -79,6 +79,16 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
     ].map(a => a.toLowerCase());
   }
 
+  /**
+   * Logs of clones and strategies from blocks after the one that created
+   * them, fetched when they were found (sorted): the block manager fetched
+   * those blocks' logs before it knew the addresses. Each is applied with its
+   * block.
+   */
+  private ahead: Log[] = [];
+  /** The last block of the update being applied. */
+  private updateEnd = 0;
+
   /** The pause before a refused log range is fetched again (LOG_RETRY_DELAY_MS). */
   protected logRetryDelayMs = LOG_RETRY_DELAY_MS;
 
@@ -117,21 +127,74 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
     return changed ? next : null;
   }
 
+  /**
+   * One update can carry several blocks. A clone or strategy created in one of
+   * them has logs in the later ones that the block manager did not fetch: they
+   * are fetched on its creation, up to the update's last block (`ahead`), and
+   * applied with their blocks, here for a block the update has other logs in,
+   * below for the others.
+   */
+  async update(
+    logs: Readonly<Log>[],
+    blockHeaders: Readonly<{ [blockNumber: number]: Readonly<BlockHeader> }>,
+  ): Promise<void> {
+    this.updateEnd = Math.max(
+      0,
+      ...logs.map(l => l.blockNumber),
+      ...Object.keys(blockHeaders).map(Number),
+    );
+    await super.update(logs, blockHeaders);
+    const rest = this.ahead.filter(l => l.blockNumber <= this.updateEnd);
+    const state = this.getStaleState();
+    if (rest.length && state) {
+      const blockNumber = rest[rest.length - 1].blockNumber;
+      const next = await this.processBlockLogs(
+        state,
+        [],
+        blockHeaders[blockNumber],
+        blockNumber,
+      );
+      if (next) this.setState(next, blockNumber, 'update_ahead');
+    }
+  }
+
+  // The logs fetched ahead of a reorged block are not the chain's.
+  rollback(blockNumber: number): void {
+    this.ahead = this.ahead.filter(l => l.blockNumber <= blockNumber);
+    super.rollback(blockNumber);
+  }
+
   // One copy of the state per block, not per log; a log the reducer cannot
   // follow makes it rebuild the state at that block from the chain.
   protected async processBlockLogs(
     state: DeepReadonly<PoolState>,
     logs: Readonly<Log>[],
-    _blockHeader: Readonly<BlockHeader>,
+    blockHeader?: Readonly<BlockHeader>,
+    blockNumber = logs[0].blockNumber,
   ): Promise<DeepReadonly<PoolState> | null> {
     const next = cloneState(state as PoolState);
-    const blockNumber = logs[0].blockNumber;
+    // the logs fetched ahead for this block and the ones before it
+    const mine = this.ahead.filter(l => l.blockNumber <= blockNumber);
+    this.ahead = this.ahead.filter(l => l.blockNumber > blockNumber);
     try {
+      const hash = blockHeader?.hash?.toLowerCase();
+      if (
+        hash &&
+        mine.some(
+          l =>
+            l.blockNumber === blockNumber &&
+            l.blockHash &&
+            l.blockHash.toLowerCase() !== hash,
+        )
+      ) {
+        throw new OloStateError('logs fetched ahead are of another block');
+      }
       const changed = await this.applyLogs(
         next,
         this.context(),
-        [...logs],
+        mergeSorted(mine, [...logs]),
         blockNumber,
+        Math.max(blockNumber, this.updateEnd, this.latestBlock()),
       );
       return changed ? next : null;
     } catch (e) {
@@ -143,32 +206,51 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
     }
   }
 
+  /** The last block the block manager has processed, 0 where there is none. */
+  private latestBlock(): number {
+    return this.dexHelper.blockManager?.getLatestBlockNumber?.() ?? 0;
+  }
+
   /**
-   * Applies `logs` (sorted) to `state` in order. A log that creates a clone or
-   * a strategy makes it followed: its logs up to `toBlock` are fetched, those
-   * at or before the creating log applied at once (a clone's seats written in
-   * its creation, before the factory logs it), the later ones merged at their
-   * places.
+   * Applies `logs` (sorted) to `state` in order, up to block `toBlock`. A log
+   * that creates a clone or a strategy makes it followed: its logs up to
+   * `fetchTo` are fetched, those at or before the creating log applied at once
+   * (a clone's seats written in its creation, before the factory logs it), the
+   * later ones of blocks up to `toBlock` merged at their places, and those of
+   * the blocks after it kept (`ahead`). A log is applied once, however many
+   * times it is given.
    */
   private async applyLogs(
     state: PoolState,
     ctx: ReduceContext,
     logs: Log[],
     toBlock: number,
+    fetchTo = toBlock,
   ): Promise<boolean> {
     let changed = false;
+    // the logs that changed the state: one fetched again is not applied again
+    const applied = new Set<string>();
+    const apply = (l: Log) => {
+      const id = `${l.blockNumber}_${l.logIndex}`;
+      if (applied.has(id)) return;
+      if (applyLog(state, l, ctx)) {
+        applied.add(id);
+        changed = true;
+      }
+    };
     for (let i = 0; i < logs.length; i++) {
       const log = logs[i];
-      changed = applyLog(state, log, ctx) || changed;
+      apply(log);
       while (ctx.discovered.length) {
         const fresh = ctx.discovered.splice(0);
-        this.watch(fresh, toBlock);
-        const theirs = await this.getLogs(fresh, log.blockNumber, toBlock);
+        this.watch(fresh, fetchTo);
+        const theirs = await this.getLogs(fresh, log.blockNumber, fetchTo);
         const later: Log[] = [];
+        const ahead: Log[] = [];
         for (const l of theirs) {
-          if (byOrder(l, log) <= 0)
-            changed = applyLog(state, l, ctx) || changed;
-          else later.push(l);
+          if (byOrder(l, log) <= 0) apply(l);
+          else if (l.blockNumber <= toBlock) later.push(l);
+          else ahead.push(l);
         }
         if (later.length) {
           logs.splice(
@@ -177,6 +259,7 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
             ...mergeSorted(logs.slice(i + 1), later),
           );
         }
+        if (ahead.length) this.ahead = mergeSorted(this.ahead, ahead);
       }
     }
     return changed;
@@ -231,6 +314,8 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
       blockNumber === 'latest'
         ? await this.dexHelper.provider.getBlockNumber()
         : blockNumber;
+    // a state built at `toBlock` holds every log up to it
+    this.ahead = this.ahead.filter(l => l.blockNumber > toBlock);
     if (this.params.coldStartUrl) {
       try {
         return await this.fromColdStart(toBlock);
@@ -632,14 +717,20 @@ const big = (_: string, v: unknown) =>
 const byOrder = (a: Log, b: Log) =>
   a.blockNumber - b.blockNumber || a.logIndex - b.logIndex;
 
+/** Two sorted lists as one; a log in both is kept once. */
 function mergeSorted(a: Log[], b: Log[]): Log[] {
   const out: Log[] = [];
   let i = 0;
   let j = 0;
   while (i < a.length || j < b.length) {
-    if (j >= b.length || (i < a.length && byOrder(a[i], b[j]) <= 0)) {
-      out.push(a[i++]);
-    } else out.push(b[j++]);
+    if (j >= b.length) out.push(a[i++]);
+    else if (i >= a.length) out.push(b[j++]);
+    else {
+      const order = byOrder(a[i], b[j]);
+      if (order === 0) j++;
+      else if (order < 0) out.push(a[i++]);
+      else out.push(b[j++]);
+    }
   }
   return out;
 }
