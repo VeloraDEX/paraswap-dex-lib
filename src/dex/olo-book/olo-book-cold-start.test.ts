@@ -197,6 +197,10 @@ type Chain = {
   words: Map<string, bigint>;
   logsAsked: [number, number][];
   coldStart: () => Promise<ColdStartPackage>;
+  /** The BrokerFactory's implementation, each broker's strategy and each address's code. */
+  implementation?: string;
+  strategyOf?: Record<string, string>;
+  code?: Record<string, string>;
 };
 
 function fakeHelper(chain: Chain) {
@@ -207,6 +211,7 @@ function fakeHelper(chain: Chain) {
     provider: {
       getBlockNumber: async () => chain.head,
       getBlock: async (n: number) => ({ number: n, hash: chain.blockHash }),
+      getCode: async (a: string) => chain.code?.[a.toLowerCase()] ?? '0x',
       send: async (method: string, args: any[]) => {
         if (method !== 'eth_getLogs') throw new Error(method);
         chain.logsAsked.push([
@@ -220,6 +225,22 @@ function fakeHelper(chain: Chain) {
       defaultBatchSize: 500,
       tryAggregate: async (_: boolean, calls: any[]) =>
         calls.map(c => {
+          const word = (a?: string) => ({
+            success: true,
+            returnData: c.decodeFunction({
+              success: true,
+              returnData: '0x' + (a ?? '0x').slice(2).padStart(64, '0'),
+            }),
+          });
+          if (c.target === params.brokerFactory)
+            return word(chain.implementation);
+          if (c.target === params.flipStrategyFactory) {
+            const broker = '0x' + c.callData.slice(-40);
+            return word(chain.strategyOf?.[broker]);
+          }
+          // a clone's or a strategy's own reads: not answered here
+          if (c.target.toLowerCase() !== BOOK.toLowerCase())
+            return { success: false };
           const tx = oloBookIface.parseTransaction({ data: c.callData });
           const enc = (v: unknown[]) =>
             oloBookIface.encodeFunctionResult(tx.name, v);
@@ -324,6 +345,73 @@ describe('OloBook cold start', () => {
 
   it('falls back on a malformed package', () =>
     fallsBack(c => (c.coldStart = async () => ({ ...pkg(), chainId: 56 }))));
+});
+
+describe('OloBook cold start: brokers and strategies', () => {
+  const IMPLEMENTATION = '0x4444444444444444444444444444444444444444';
+  const CLONE = '0x5555555555555555555555555555555555555555';
+  const STRATEGY = '0x6666666666666666666666666666666666666666';
+  const cloneCode = (implementation: string) =>
+    '0x363d3d373d3d3d363d73' +
+    implementation.slice(2) +
+    '5af43d82803e903d91602b57fd5bf3' +
+    MAKER.slice(2);
+  const hosting = (): Chain => ({
+    ...chainMatchingPackage(),
+    implementation: IMPLEMENTATION,
+    strategyOf: { [CLONE]: STRATEGY },
+    code: { [CLONE]: cloneCode(IMPLEMENTATION) },
+    coldStart: async () =>
+      pkg({
+        brokers: [{ broker: CLONE, paused: false }],
+        strategies: [
+          {
+            strategy: STRATEGY,
+            broker: CLONE,
+            policy: { enabled: true, minEligibleFilled: '0' },
+            seat: {
+              expiry: '4000000000',
+              generation: '1',
+              actions: 15,
+              active: true,
+              allMarkets: true,
+              markets: [],
+            },
+            pairs: [],
+          },
+        ],
+      }),
+  });
+
+  it("keeps a package whose brokers and strategies are the factories'", async () => {
+    const chain = hosting();
+    const s = await generate(chain);
+    expect(chain.logsAsked).toEqual([[101, 150]]);
+    expect(s.clones[CLONE]).toBeDefined();
+    expect(s.strategies[STRATEGY].broker).toBe(CLONE);
+  });
+
+  const refused = async (change: (c: Chain) => void) => {
+    const chain = hosting();
+    change(chain);
+    const s = await generate(chain);
+    // the full replay, and nothing of the package
+    expect(chain.logsAsked.some(([from]) => from === 10)).toBe(true);
+    expect(s.clones[CLONE]).toBeUndefined();
+    expect(s.strategies[STRATEGY]).toBeUndefined();
+  };
+
+  it('drops a package naming a broker that is not a clone of the implementation', () =>
+    refused(c => (c.code = { [CLONE]: cloneCode(MAKER) })));
+
+  it('drops a package naming a broker with other code after the proxy', () =>
+    refused(c => (c.code = { [CLONE]: cloneCode(IMPLEMENTATION) + '00' })));
+
+  it("drops a package naming a strategy that is not its broker's", () =>
+    refused(c => (c.strategyOf = { [CLONE]: MAKER })));
+
+  it('drops a package naming a strategy the factory never made', () =>
+    refused(c => (c.strategyOf = {})));
 });
 
 describe('OloBook event pool log fetches', () => {

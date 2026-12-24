@@ -10,6 +10,7 @@ import { DexParams, PoolState, Seat } from './types';
 import {
   applyLog,
   bindingKey,
+  brokerFactoryIface,
   brokerIface,
   cloneState,
   decodePositionWord,
@@ -19,6 +20,7 @@ import {
   ReduceContext,
   sameOrder,
   setSlotWord,
+  strategyFactoryIface,
   strategyIface,
   subOrder,
 } from './book-state';
@@ -52,7 +54,8 @@ const LOG_RETRY_DELAY_MS = 500;
 // then reads at the same block every order and slot it holds (`orderWord`,
 // `batchOf`), every market (`marketCount`, `configOf`), and every strategy's
 // policy, pairs and leg records, its clone's pause and its seat there; it keeps
-// the chain's words where they differ. A package that fails any check is
+// the chain's words where they differ. A package's brokers and strategies are
+// first checked to be the factories' own. A package that fails any check is
 // dropped for the full replay. Reorgs are the base class's: states are kept per
 // block and rolled back.
 export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
@@ -260,6 +263,7 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
     if (!block || block.hash.toLowerCase() !== pkg.blockHash.toLowerCase()) {
       throw new ColdStartError(`block ${pkg.block} hash differs`);
     }
+    await this.checkFactories(state, toBlock);
     await this.replay(state, pkg.block + 1, toBlock);
     // a market the package lacks or misstates is a package not to use
     await this.checkWithChain(state, toBlock, true);
@@ -267,6 +271,75 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
       `${this.parentName}: cold start from block ${pkg.block} to ${toBlock}`,
     );
     return state;
+  }
+
+  /**
+   * A package's brokers and strategies are the factories' own, or it is not
+   * used (the reducer takes them only from the factories' logs; a package
+   * names them itself). A broker is a clone of the BrokerFactory's
+   * implementation: the 45 bytes of an EIP-1167 proxy of it, then its owner's
+   * 20 (docs/BROKER_HOSTING.md). A strategy is the FlipStrategyFactory's
+   * `strategyOf(broker)`. A router FLIPS hop calls a strategy inside the
+   * taker's swap, so none but these is ever named.
+   */
+  private async checkFactories(state: PoolState, blockNumber: number) {
+    const brokers = Object.keys(state.clones);
+    const strategies = Object.entries(state.strategies);
+    if (!brokers.length && !strategies.length) return;
+    const address = (r: any) => {
+      const [ok, value] = extractSuccessAndValue(r);
+      const word = String(value);
+      return ok && word.length >= 66
+        ? '0x' + word.slice(-40).toLowerCase()
+        : undefined;
+    };
+    const [implementation, ...made] =
+      await this.dexHelper.multiWrapper.tryAggregate<string | undefined>(
+        false,
+        [
+          {
+            target: this.params.brokerFactory,
+            callData: brokerFactoryIface.encodeFunctionData('implementation'),
+            decodeFunction: address,
+          },
+          ...strategies.map(([, s]) => ({
+            target: this.params.flipStrategyFactory,
+            callData: strategyFactoryIface.encodeFunctionData('strategyOf', [
+              s.broker,
+            ]),
+            decodeFunction: address,
+          })),
+        ],
+        blockNumber,
+        this.dexHelper.multiWrapper.defaultBatchSize,
+        false,
+      );
+    if (!implementation.success || !implementation.returnData) {
+      throw new ColdStartError('the BrokerFactory implementation unread');
+    }
+    strategies.forEach(([strategy], i) => {
+      if (!made[i].success || made[i].returnData !== strategy) {
+        throw new ColdStartError(`strategy ${strategy} is not the factory's`);
+      }
+    });
+    const proxy =
+      '0x363d3d373d3d3d363d73' +
+      implementation.returnData.slice(2) +
+      '5af43d82803e903d91602b57fd5bf3';
+    for (let i = 0; i < brokers.length; i += MAX_LOG_REQUESTS) {
+      const group = brokers.slice(i, i + MAX_LOG_REQUESTS);
+      const codes = await Promise.all(
+        group.map(b => this.dexHelper.provider.getCode(b, blockNumber)),
+      );
+      codes.forEach((code, j) => {
+        if (
+          code.length !== 2 + 2 * 65 ||
+          !code.toLowerCase().startsWith(proxy)
+        ) {
+          throw new ColdStartError(`broker ${group[j]} is not the factory's`);
+        }
+      });
+    }
   }
 
   /** The followed contracts' logs of blocks `from` .. `toBlock`, applied to `state` in order. */
