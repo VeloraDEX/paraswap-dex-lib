@@ -22,6 +22,12 @@ export type PendingFlip = {
   tag: bigint;
   probes: number;
   kind: FlipKind;
+  /**
+   * A pair moved from an older version: that version, and the positions the
+   * flip empties there (the pair's live legs, which rest again in the current
+   * version).
+   */
+  moves?: { version: number; positions: number[] };
 };
 
 export type ListedOrder =
@@ -77,6 +83,10 @@ export function pendingFlipOrders(
       const writes = [...written.keys()];
       if (writes.some(k => taken.has(k))) continue;
       writes.forEach(k => taken.add(k));
+      // a move empties the pair's legs in its older version (`${version}_${pos}`)
+      const emptied = [...written]
+        .filter(([k, o]) => o === undefined && k.startsWith(`${pair.version}_`))
+        .map(([k]) => Number(k.split('_')[1]));
       out.push({
         kind: 'pool',
         pos: leg.pos,
@@ -92,6 +102,9 @@ export function pendingFlipOrders(
           tag: flipTag(state, marketId, pair.version),
           probes,
           kind: flip.kind,
+          ...(flip.kind === 'move' && {
+            moves: { version: pair.version, positions: emptied },
+          }),
         },
       });
     }
@@ -140,6 +153,24 @@ export function consumedOrders(
     }
   }
   return out.sort(byPrice(buy));
+}
+
+/**
+ * The positions of an older `version` that the pending flips empty. Their
+ * orders are priced in the current version, as the legs the flips rest there,
+ * so the older version's pool leaves them out: the same base or quote is not
+ * offered in two pools.
+ */
+export function movedPositions(
+  flips: ListedOrder[],
+  version: number,
+): Set<number> {
+  const out = new Set<number>();
+  for (const f of flips) {
+    if (f.flip?.moves?.version === version)
+      f.flip.moves.positions.forEach(p => out.add(p));
+  }
+  return out;
 }
 
 /** Best price first; within a tick, coarser units first; a resting order before a flip's leg (no flip gas). */

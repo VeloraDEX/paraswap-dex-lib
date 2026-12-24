@@ -919,3 +919,46 @@ describe('OloBook depth behind many small orders', () => {
     expect((p.data.list.length - 2) / 2).toBeLessThanOrEqual(3 + 64 * 8);
   });
 });
+
+describe('OloBook pairs still in an older market version', () => {
+  it('prices a moved leg in the current version only', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state, ctx } = hosted();
+    takeAsk(state, ctx, 40_000_000); // 0.4e18 of the ask sold: 1,000 USDC to flip
+    // a fee change: version 2 (300 ppm); the pair stays in version 1
+    const C2 =
+      (C1 & ~(0xffffn << 188n) & ~(0xffffn << 208n)) |
+      (300n << 188n) |
+      (2n << 208n);
+    applyLog(state, book('MarketConfigSet', [2, 2, C2], true), ctx);
+    (olo.eventPool as any).setState(state, 100);
+    const weth = { address: WETH, decimals: 18 };
+    const usdc = { address: USDC, decimals: 6 };
+    const prices = (await olo.getPricesVolume(
+      weth,
+      usdc,
+      [0n, 10n ** 18n],
+      SwapSide.SELL,
+      100,
+    ))!;
+    // the bid is offered once: in version 2, where the flip rests it (1e18 and
+    // the 0.5e18 its proceeds buy), not also as it rests in version 1
+    expect(prices.map(p => p.poolIdentifiers![0])).toEqual(['olobook_2_2']);
+    expect(prices[0].data.flips).toHaveLength(1);
+    expect(
+      await olo.getPoolIdentifiers(weth, usdc, SwapSide.SELL, 100),
+    ).toEqual(['olobook_2_2']);
+    // the ask's open 0.6e18 moves too but does not grow: it stays offered in
+    // version 1, and only there
+    const buys = (await olo.getPricesVolume(
+      usdc,
+      weth,
+      [0n, 100_000_000n],
+      SwapSide.SELL,
+      100,
+    ))!;
+    expect(buys.map(p => p.poolIdentifiers![0])).toEqual(['olobook_2_1']);
+  });
+});

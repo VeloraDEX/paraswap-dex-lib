@@ -50,6 +50,7 @@ import {
   encodeFlipsHop,
   encodeTakeList,
   ListedOrder,
+  movedPositions,
   pendingFlipOrders,
   PlannedTake,
   planTake,
@@ -158,7 +159,9 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
   /**
    * The orders a take of the version consumes, best first: its resting orders
    * and, in the market's current version, the legs pending flips would grow
-   * (a router FLIPS hop runs them just before the take).
+   * (a router FLIPS hop runs them just before the take). A pending flip of a
+   * pair still in an older version moves the pair's legs to the current one,
+   * where they are priced: the older version leaves those orders out.
    */
   private ordersFor(
     state: DeepReadonly<PoolState>,
@@ -166,17 +169,19 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     ver: DeepReadonly<MarketVersion>,
     buy: boolean,
   ): ListedOrder[] {
-    const flips =
-      ver.version === market.currentVersion
-        ? pendingFlipOrders(
-            state,
-            market.marketId,
-            buy,
-            this.now(),
-            FLIP_PROBES,
-          )
-        : [];
-    return consumedOrders(ver, buy, flips);
+    const flips = pendingFlipOrders(
+      state,
+      market.marketId,
+      buy,
+      this.now(),
+      FLIP_PROBES,
+    );
+    if (ver.version === market.currentVersion)
+      return consumedOrders(ver, buy, flips);
+    const moved = movedPositions(flips, ver.version);
+    return consumedOrders(ver, buy).filter(
+      o => o.kind !== 'pool' || !moved.has(o.pos),
+    );
   }
 
   /**
