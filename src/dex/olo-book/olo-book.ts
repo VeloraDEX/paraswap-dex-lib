@@ -176,10 +176,17 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
             FLIP_PROBES,
           )
         : [];
-    return consumedOrders(ver, buy, flips).slice(0, MAX_LIST_ENTRIES);
+    return consumedOrders(ver, buy, flips);
   }
 
-  /** The take of `amount`, or undefined when the book refuses it or is too thin for it. */
+  /**
+   * The take of `amount`, or undefined when the book refuses it or is too thin
+   * for it. A list names at most MAX_LIST_ENTRIES orders: when the walk of the
+   * whole side would name more, the orders too small to matter for the amount
+   * are left out (a list need not name every order), from 1/256 of the amount
+   * and doubling until the list fits. So many small orders at the best prices
+   * do not hide the depth behind them.
+   */
   private plan(
     orders: ListedOrder[],
     buy: boolean,
@@ -187,12 +194,31 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
     feePpm: number,
   ): PlannedTake | undefined {
     if (amount === 0n || amount >= AMOUNT_LIMIT) return undefined;
+    // what an order takes of the input: base for a sell, quote for a buy
+    const takes = (o: ListedOrder) => {
+      const base = o.order.open * 10n ** BigInt(o.order.q);
+      return buy ? quoteDown(base, o.order.tick) : base;
+    };
     let plan: PlannedTake;
-    try {
-      plan = planTake(orders, buy, amount, feePpm, BACKUP_ENTRIES, MAX_FLIPS);
-    } catch (e) {
-      if (e instanceof TakeRefusal) return undefined;
-      throw e;
+    let candidates = orders;
+    for (let floor = 0n; ; ) {
+      try {
+        plan = planTake(
+          candidates,
+          buy,
+          amount,
+          feePpm,
+          BACKUP_ENTRIES,
+          MAX_FLIPS,
+        );
+      } catch (e) {
+        if (e instanceof TakeRefusal) return undefined;
+        throw e;
+      }
+      if (plan.listed.length <= MAX_LIST_ENTRIES) break;
+      floor = floor === 0n ? amount / 256n || 1n : floor * 2n;
+      if (floor > amount) return undefined;
+      candidates = orders.filter(o => takes(o) >= floor);
     }
     // what the input pays: quote with the fee for a buy, base for a sell
     const spent = buy ? plan.outcome.quoteAmount : plan.outcome.base;

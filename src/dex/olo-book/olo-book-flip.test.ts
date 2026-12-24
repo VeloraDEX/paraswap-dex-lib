@@ -885,3 +885,37 @@ describe('OloBook take rebuilt only from a live state', () => {
     expect(built()).toBe('swapRoute');
   });
 });
+
+describe('OloBook depth behind many small orders', () => {
+  it('prices past more small orders than a list names', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state } = hosted();
+    // 100 bids of 1e9 wei, one tick better than the pair's bid of 1e18
+    const positions = state.markets[2].versions[1].positions;
+    for (let i = 0; i < 100; i++) {
+      positions[100 + i] = {
+        tick: BID_TICK + 1,
+        q: 3,
+        open: 1_000_000n,
+        filled: 0n,
+        isBid: true,
+        owner: OWNER.toLowerCase(),
+      };
+    }
+    (olo.eventPool as any).setState(state, 100);
+    const p = (await olo.getPricesVolume(
+      { address: WETH, decimals: 18 },
+      { address: USDC, decimals: 6 },
+      [0n, 10n ** 10n, 5n * 10n ** 17n],
+      SwapSide.SELL,
+      100,
+    ))![0];
+    // a small sell fills the small bids; half a WETH reaches the bid behind them
+    expect(p.prices[1]).toBeGreaterThan(0n);
+    expect(p.prices[2]).toBeGreaterThan(999_000_000n);
+    // the list sent names at most 64 orders: a 3-byte head and 8 bytes each
+    expect((p.data.list.length - 2) / 2).toBeLessThanOrEqual(3 + 64 * 8);
+  });
+});
