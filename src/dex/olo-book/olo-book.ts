@@ -426,16 +426,18 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
   }
 
   /**
-   * The take rebuilt from the latest state this instance holds, for the amount
-   * being sent, or undefined (then the pricing's take is used: it was built for
-   * the largest amount priced, and a base-mode take stops reading at its
-   * amount).
+   * The take rebuilt for the amount being sent from the state this instance
+   * holds, when that state is valid and following the chain; else undefined
+   * (then the pricing's take is used: it was built for the largest amount
+   * priced, and a base-mode take stops reading at its amount). A state that is
+   * invalid or lagging is not used: it would replace a list priced on the book
+   * with one from an older book.
    */
   private freshTake(
     data: OloBookData,
     amount: bigint,
   ): Pick<OloBookData, 'list' | 'flips'> | undefined {
-    const state = this.eventPool.getStaleState();
+    const state = this.eventPool.getLiveState();
     const market = state?.markets[data.marketId];
     const ver = market?.versions[data.version];
     if (!state || !market || !ver || ver.c !== data.c) return undefined;

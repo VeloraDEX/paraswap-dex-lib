@@ -842,3 +842,46 @@ describe('OloBook top pools and tokens without decimals', () => {
     expect(asked.filter(a => a === BAD)).toHaveLength(1);
   });
 });
+
+describe('OloBook take rebuilt only from a live state', () => {
+  it('sends the priced list when the state held is lagging or invalid', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const router = new Interface(OloRouterABI);
+    const priced = hosted();
+    takeAsk(priced.state, priced.ctx, 100_000_000); // a pending flip into the bid
+    (olo.eventPool as any).setState(priced.state, 100);
+    const p = (await olo.getPricesVolume(
+      { address: WETH, decimals: 18 },
+      { address: USDC, decimals: 6 },
+      [0n, 10n ** 18n],
+      SwapSide.SELL,
+      100,
+    ))![0];
+    expect(p.data.flips).toHaveLength(1);
+    // the state this instance holds is then another book: no pending flip
+    (olo.eventPool as any).setState(hosted().state, 101);
+    const built = () =>
+      router.parseTransaction({
+        data: olo.getDexParam(
+          WETH,
+          USDC,
+          String(10n ** 18n),
+          '1',
+          TAKER,
+          p.data,
+          SwapSide.SELL,
+        ).exchangeData,
+      }).name;
+    // not following the chain: the priced list, with its flip
+    expect(olo.eventPool.isTracking()).toBe(false);
+    expect(built()).toBe('swapRoute');
+    // following it: the take is planned again on the state held
+    olo.eventPool.isTracking = () => true;
+    expect(built()).toBe('swap');
+    // invalid (a reorg not yet replayed): the priced list again
+    olo.eventPool.invalidate();
+    expect(built()).toBe('swapRoute');
+  });
+});

@@ -75,6 +75,14 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
     return new ReduceContext(this.params);
   }
 
+  /**
+   * The state when it is valid and following the chain, else null: after a
+   * reorg, or while it lags, the last state set is not the book.
+   */
+  getLiveState(): DeepReadonly<PoolState> | null {
+    return this.isInvalid() || !this.isTracking() ? null : this.getStaleState();
+  }
+
   /** Follows the clones and strategies of `state` from block `afterBlock` on. */
   private watch(addresses: string[], afterBlock: number) {
     const fresh = addresses
