@@ -1,0 +1,609 @@
+[
+  {
+    "type": "constructor",
+    "inputs": [
+      {
+        "name": "book_",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "amendPair",
+    "inputs": [
+      {
+        "name": "c",
+        "type": "uint256",
+        "internalType": "MarketWord"
+      },
+      {
+        "name": "pairId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "bidTick",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "bidAmount",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "askTick",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "askAmount",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "flags",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "book",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "broker",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "cancelPairs",
+    "inputs": [
+      {
+        "name": "c",
+        "type": "uint256",
+        "internalType": "MarketWord"
+      },
+      {
+        "name": "pairIds",
+        "type": "uint32[]",
+        "internalType": "uint32[]"
+      },
+      {
+        "name": "settlement",
+        "type": "uint8",
+        "internalType": "enum Settlement"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "cancelled",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "factory",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "flip",
+    "inputs": [
+      {
+        "name": "c",
+        "type": "uint256",
+        "internalType": "MarketWord"
+      },
+      {
+        "name": "order",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "probes",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "rest",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "stored",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "hostPairs",
+    "inputs": [
+      {
+        "name": "c",
+        "type": "uint256",
+        "internalType": "MarketWord"
+      },
+      {
+        "name": "pairs",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "flags",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "first",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "initialize",
+    "inputs": [
+      {
+        "name": "owner_",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "broker_",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "configurePolicy",
+        "type": "bool",
+        "internalType": "bool"
+      },
+      {
+        "name": "policy_",
+        "type": "tuple",
+        "internalType": "struct FlipPolicy",
+        "components": [
+          {
+            "name": "enabled",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "minEligibleFilled",
+            "type": "uint112",
+            "internalType": "uint112"
+          }
+        ]
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "legPairOf",
+    "inputs": [
+      {
+        "name": "c",
+        "type": "uint256",
+        "internalType": "MarketWord"
+      },
+      {
+        "name": "pos",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "bound",
+        "type": "bool",
+        "internalType": "bool"
+      },
+      {
+        "name": "pairId",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "nextPairId",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "owner",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "pairOf",
+    "inputs": [
+      {
+        "name": "c",
+        "type": "uint256",
+        "internalType": "MarketWord"
+      },
+      {
+        "name": "pairId",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "pair",
+        "type": "tuple",
+        "internalType": "struct FlipPair",
+        "components": [
+          {
+            "name": "bidPos",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "askPos",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "bidTick",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "askTick",
+            "type": "uint32",
+            "internalType": "uint32"
+          }
+        ]
+      },
+      {
+        "name": "live",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "policy",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "p",
+        "type": "tuple",
+        "internalType": "struct FlipPolicy",
+        "components": [
+          {
+            "name": "enabled",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "minEligibleFilled",
+            "type": "uint112",
+            "internalType": "uint112"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "relocatePair",
+    "inputs": [
+      {
+        "name": "c",
+        "type": "uint256",
+        "internalType": "MarketWord"
+      },
+      {
+        "name": "pairId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "bidPos",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "askPos",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "probes",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "rest",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "stored",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "setPolicy",
+    "inputs": [
+      {
+        "name": "policy_",
+        "type": "tuple",
+        "internalType": "struct FlipPolicy",
+        "components": [
+          {
+            "name": "enabled",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "minEligibleFilled",
+            "type": "uint112",
+            "internalType": "uint112"
+          }
+        ]
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "event",
+    "name": "Flipped",
+    "inputs": [
+      {
+        "name": "caller",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "pairId",
+        "type": "uint32",
+        "indexed": true,
+        "internalType": "uint32"
+      },
+      {
+        "name": "leg",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "Initialized",
+    "inputs": [
+      {
+        "name": "owner",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "broker",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "PairCancelled",
+    "inputs": [
+      {
+        "name": "pairId",
+        "type": "uint32",
+        "indexed": true,
+        "internalType": "uint32"
+      },
+      {
+        "name": "pair",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "PairSet",
+    "inputs": [
+      {
+        "name": "pairId",
+        "type": "uint32",
+        "indexed": true,
+        "internalType": "uint32"
+      },
+      {
+        "name": "pair",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "PolicySet",
+    "inputs": [
+      {
+        "name": "policy",
+        "type": "tuple",
+        "indexed": false,
+        "internalType": "struct FlipPolicy",
+        "components": [
+          {
+            "name": "enabled",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "minEligibleFilled",
+            "type": "uint112",
+            "internalType": "uint112"
+          }
+        ]
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "error",
+    "name": "AlreadyInitialized",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "BadAddress",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "BadPair",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "BadPairs",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "BadProbes",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "FlipDisabled",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "Locked",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NoPair",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotFactory",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotOperator",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotOwner",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "TooManyPairs",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "UnknownMarket",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "WrongBook",
+    "inputs": []
+  }
+]
