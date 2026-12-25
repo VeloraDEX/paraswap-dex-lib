@@ -1118,6 +1118,38 @@ describe('OloBook event pool: a clone created in an update of several blocks', (
     expect(pool.getStateBlockNumber()).toBe(7);
   });
 
+  it('keeps each earlier block of logs fetched ahead as a state of its own', async () => {
+    const { pool, created, placed, headers } = await scene(4);
+    // the update has a log of block 8, and none of block 7 (the clone's pause)
+    const other = {
+      ...book(
+        'Placed',
+        [
+          OWNER,
+          packed({
+            tick: BID_TICK,
+            isBid: true,
+            q: 10,
+            amount: 10n ** 18n,
+            pos: 50,
+          }),
+        ],
+        true,
+      ),
+      blockNumber: 8,
+    };
+    await pool.update([...created, ...placed, other], headers(5, 6, 7, 8));
+    expect(pool.getStateBlockNumber()).toBe(8);
+    expect(pool.getStaleState()!.clones[CLONE.toLowerCase()].paused).toBe(true);
+    // block 8 is reorged out: the state of block 7 still holds the pause
+    pool.invalidate();
+    pool.rollback(7);
+    expect(pool.getStateBlockNumber()).toBe(7);
+    const state = pool.getStaleState()!;
+    expect(state.clones[CLONE.toLowerCase()].paused).toBe(true);
+    expect(state.markets[2].versions[1].positions[50]).toBeUndefined();
+  });
+
   it('drops the logs fetched ahead of blocks a reorg removes', async () => {
     // the block manager is at block 7 when the update of block 5 is applied
     const { pool, chain, created, placed, headers } = await scene(7);

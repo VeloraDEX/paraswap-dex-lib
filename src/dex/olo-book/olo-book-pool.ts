@@ -165,17 +165,19 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
   }
 
   // One copy of the state per block, not per log; a log the reducer cannot
-  // follow makes it rebuild the state at that block from the chain.
+  // follow makes it rebuild the state at that block from the chain. The logs
+  // fetched ahead for earlier blocks (blocks the update has no other log in)
+  // are applied first, each block's state kept at that block: a reorg of this
+  // block then rolls back to a state that still holds them.
   protected async processBlockLogs(
     state: DeepReadonly<PoolState>,
     logs: Readonly<Log>[],
     blockHeader?: Readonly<BlockHeader>,
     blockNumber = logs[0].blockNumber,
   ): Promise<DeepReadonly<PoolState> | null> {
-    const next = cloneState(state as PoolState);
-    // the logs fetched ahead for this block and the ones before it
     const mine = this.ahead.filter(l => l.blockNumber <= blockNumber);
     this.ahead = this.ahead.filter(l => l.blockNumber > blockNumber);
+    const fetchTo = Math.max(blockNumber, this.updateEnd, this.latestBlock());
     try {
       const hash = blockHeader?.hash?.toLowerCase();
       if (
@@ -189,12 +191,36 @@ export class OloBookEventPool extends StatefulEventSubscriber<PoolState> {
       ) {
         throw new OloStateError('logs fetched ahead are of another block');
       }
+      let before = state;
+      const earlier = mine.filter(l => l.blockNumber < blockNumber);
+      for (let i = 0; i < earlier.length; ) {
+        const at = earlier[i].blockNumber;
+        let end = i;
+        while (end < earlier.length && earlier[end].blockNumber === at) end++;
+        const then = cloneState(before as PoolState);
+        const changed = await this.applyLogs(
+          then,
+          this.context(),
+          earlier.slice(i, end),
+          at,
+          fetchTo,
+        );
+        if (changed) {
+          this.setState(then, at, 'update_ahead');
+          before = then;
+        }
+        i = end;
+      }
+      const next = cloneState(before as PoolState);
       const changed = await this.applyLogs(
         next,
         this.context(),
-        mergeSorted(mine, [...logs]),
+        mergeSorted(
+          mine.filter(l => l.blockNumber === blockNumber),
+          [...logs],
+        ),
         blockNumber,
-        Math.max(blockNumber, this.updateEnd, this.latestBlock()),
+        fetchTo,
       );
       return changed ? next : null;
     } catch (e) {
