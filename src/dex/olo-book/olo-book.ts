@@ -186,10 +186,11 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
 
   /**
    * The take of `amount`, or undefined when the book refuses it or is too thin
-   * for it. A list names at most MAX_LIST_ENTRIES orders: when the walk of the
-   * whole side would name more, the orders too small to matter for the amount
-   * are left out (a list need not name every order), from 1/256 of the amount
-   * and doubling until the list fits. So many small orders at the best prices
+   * for it. A list names at most MAX_LIST_ENTRIES orders. When the walk of the
+   * whole side would name more, the backups are cut first; and when the orders
+   * that fill are themselves too many, those too small to matter for the
+   * amount are left out (a list need not name every order), from 1/256 of the
+   * amount and doubling until the list fits. So many small orders at the best prices
    * do not hide the depth behind them.
    */
   private plan(
@@ -204,26 +205,28 @@ export class OloBook extends SimpleExchange implements IDex<OloBookData> {
       const base = o.order.open * 10n ** BigInt(o.order.q);
       return buy ? quoteDown(base, o.order.tick) : base;
     };
+    const planWith = (candidates: ListedOrder[], backups: number) =>
+      planTake(candidates, buy, amount, feePpm, backups, MAX_FLIPS);
     let plan: PlannedTake;
-    let candidates = orders;
-    for (let floor = 0n; ; ) {
-      try {
-        plan = planTake(
-          candidates,
-          buy,
-          amount,
-          feePpm,
-          BACKUP_ENTRIES,
-          MAX_FLIPS,
-        );
-      } catch (e) {
-        if (e instanceof TakeRefusal) return undefined;
-        throw e;
+    try {
+      let candidates = orders;
+      for (let floor = 0n; ; ) {
+        plan = planWith(candidates, BACKUP_ENTRIES);
+        if (plan.listed.length <= MAX_LIST_ENTRIES) break;
+        // the backups go first: an order that fills is not left out for them
+        const bare = planWith(candidates, 0);
+        if (bare.listed.length <= MAX_LIST_ENTRIES) {
+          const room = MAX_LIST_ENTRIES - bare.listed.length;
+          plan = room ? planWith(candidates, room) : bare;
+          break;
+        }
+        floor = floor === 0n ? amount / 256n || 1n : floor * 2n;
+        if (floor > amount) return undefined;
+        candidates = orders.filter(o => takes(o) >= floor);
       }
-      if (plan.listed.length <= MAX_LIST_ENTRIES) break;
-      floor = floor === 0n ? amount / 256n || 1n : floor * 2n;
-      if (floor > amount) return undefined;
-      candidates = orders.filter(o => takes(o) >= floor);
+    } catch (e) {
+      if (e instanceof TakeRefusal) return undefined;
+      throw e;
     }
     // what the input pays: quote with the fee for a buy, base for a sell
     const spent = buy ? plan.outcome.quoteAmount : plan.outcome.base;

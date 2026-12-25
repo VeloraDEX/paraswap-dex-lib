@@ -918,6 +918,38 @@ describe('OloBook depth behind many small orders', () => {
     // the list sent names at most 64 orders: a 3-byte head and 8 bytes each
     expect((p.data.list.length - 2) / 2).toBeLessThanOrEqual(3 + 64 * 8);
   });
+
+  it('cuts the backups before it leaves out an order that fills', async () => {
+    const dexHelper = new DummyDexHelper(Network.MAINNET);
+    const olo = new OloBook(Network.MAINNET, 'OloBook', dexHelper);
+    olo.now = () => 1_000;
+    const { state } = hosted();
+    // 70 bids of 1e16 wei, one tick better than the pair's bid of 1e18
+    const positions = state.markets[2].versions[1].positions;
+    for (let i = 0; i < 70; i++) {
+      positions[100 + i] = {
+        tick: BID_TICK + 1,
+        q: 10,
+        open: 1_000_000n,
+        filled: 0n,
+        isBid: true,
+        owner: OWNER.toLowerCase(),
+      };
+    }
+    (olo.eventPool as any).setState(state, 100);
+    // 0.62 WETH fills 62 of them: with four backups the list would name 66
+    const p = (await olo.getPricesVolume(
+      { address: WETH, decimals: 18 },
+      { address: USDC, decimals: 6 },
+      [0n, 62n * 10n ** 16n],
+      SwapSide.SELL,
+      100,
+    ))![0];
+    // priced at the better tick, not at the bid behind (1,240 USDC less the fee)
+    expect(p.prices[1]).toBeGreaterThan(1_239_380_000n);
+    // 62 orders that fill and two backups
+    expect((p.data.list.length - 2) / 2).toBe(3 + 64 * 8);
+  });
 });
 
 describe('OloBook pairs still in an older market version', () => {
