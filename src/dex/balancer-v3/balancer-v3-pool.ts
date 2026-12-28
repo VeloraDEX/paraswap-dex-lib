@@ -87,7 +87,7 @@ export class BalancerV3EventPool extends StatefulEventSubscriber<PoolStateMap> {
   ) {
     super(
       parentName,
-      BalancerV3Config.BalancerV3[network].vaultAddress,
+      BalancerV3Config[parentName][network].vaultAddress,
       dexHelper,
       logger,
     );
@@ -128,10 +128,13 @@ export class BalancerV3EventPool extends StatefulEventSubscriber<PoolStateMap> {
       ]),
     );
     this.logDecoder = (log: Log) => logDecoder.decode(log);
+    const config = BalancerV3Config[parentName][network];
     this.addressesSubscribed = [
-      BalancerV3Config.BalancerV3[network].vaultAddress,
+      config.vaultAddress,
       // QuantWeightRunner will emit events for Weight changes on any pool
-      BalancerV3Config.BalancerV3[network].quantAmmUpdateWeightRunnerAddress!,
+      ...(config.quantAmmUpdateWeightRunnerAddress
+        ? [config.quantAmmUpdateWeightRunnerAddress]
+        : []),
     ];
 
     // Add handlers
@@ -200,6 +203,7 @@ export class BalancerV3EventPool extends StatefulEventSubscriber<PoolStateMap> {
       this.interfaces,
       blockNumber,
       this.logger,
+      this.parentName,
     );
 
     // Paused pools can't be swapped against
@@ -222,12 +226,22 @@ export class BalancerV3EventPool extends StatefulEventSubscriber<PoolStateMap> {
     let pools: ApiPool[];
     let poolStateMap: ImmutablePoolStateMap;
     try {
-      pools = await fetchApiPools(this.network, this.hooksConfigMap);
+      pools = await fetchApiPools(
+        this.network,
+        this.hooksConfigMap,
+        undefined,
+        this.parentName,
+      );
       // Parse before persisting so a malformed or degraded response never
       // replaces a good snapshot
-      poolStateMap = parseApiPools(this.network, pools, this.hooksConfigMap);
+      poolStateMap = parseApiPools(
+        this.network,
+        pools,
+        this.hooksConfigMap,
+        this.parentName,
+      );
       if (_.isEmpty(poolStateMap)) {
-        throw new Error('Balancer API returned no supported pools');
+        throw new Error(`${this.parentName} API returned no supported pools`);
       }
     } catch (e) {
       const cached = await this.dexHelper.cache.rawget(cacheKey);
@@ -238,11 +252,16 @@ export class BalancerV3EventPool extends StatefulEventSubscriber<PoolStateMap> {
       if (!this.isUsingCachedApiPools) {
         this.isUsingCachedApiPools = true;
         this.logger.warn(
-          `${this.parentName}: Balancer API unavailable, using ${pools.length} cached pools`,
+          `${this.parentName}: API unavailable, using ${pools.length} cached pools`,
           e,
         );
       }
-      return parseApiPools(this.network, pools, this.hooksConfigMap);
+      return parseApiPools(
+        this.network,
+        pools,
+        this.hooksConfigMap,
+        this.parentName,
+      );
     }
     this.isUsingCachedApiPools = false;
 
@@ -702,17 +721,19 @@ export class BalancerV3EventPool extends StatefulEventSubscriber<PoolStateMap> {
   }
 
   private async getPoolRates(poolState: PoolStateMap) {
+    const vaultAddress =
+      BalancerV3Config[this.parentName][this.network].vaultAddress;
     const erc4626MultiCallData = getErc4626MultiCallData(
       this.interfaces['ERC4626'],
       poolState,
-      BalancerV3Config.BalancerV3[this.network].vaultAddress,
+      vaultAddress,
     );
 
     const poolAddresses = Object.keys(poolState);
     // For each pool make the getPoolTokenRates call
     const poolsMultiCallData = poolAddresses.map(address => {
       return {
-        target: BalancerV3Config.BalancerV3[this.network].vaultAddress,
+        target: vaultAddress,
         callData: this.interfaces['VAULT'].encodeFunctionData(
           'getPoolTokenRates',
           [address],

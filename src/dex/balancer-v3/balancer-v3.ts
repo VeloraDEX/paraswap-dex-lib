@@ -14,7 +14,7 @@ import * as CALLDATA_GAS_COST from '../../calldata-gas-cost';
 import { getBigIntPow, getDexKeysWithNetwork, isETHAddress } from '../../utils';
 import { IDex } from '../../dex/idex';
 import { IDexHelper } from '../../dex-helper/idex-helper';
-import { BalancerV3Data, PoolState, PoolStateMap } from './types';
+import { BalancerV3Data, DexParams, PoolState, PoolStateMap } from './types';
 import { SimpleExchange } from '../simple-exchange';
 import { BalancerV3Config } from './config';
 import { BalancerV3EventPool } from './balancer-v3-pool';
@@ -54,6 +54,7 @@ export class BalancerV3 extends SimpleExchange implements IDex<BalancerV3Data> {
     getDexKeysWithNetwork(BalancerV3Config);
 
   logger: Logger;
+  config: DexParams;
   balancerRouter: Interface;
   balancerBatchRouter: Interface;
   updateNewPoolsTimer?: NodeJS.Timeout;
@@ -69,6 +70,7 @@ export class BalancerV3 extends SimpleExchange implements IDex<BalancerV3Data> {
   ) {
     super(dexHelper, dexKey);
     this.logger = dexHelper.getLogger(dexKey);
+    this.config = BalancerV3Config[dexKey][network];
     this.eventHooks = new BalancerEventHook(
       dexKey,
       network,
@@ -471,8 +473,7 @@ export class BalancerV3 extends SimpleExchange implements IDex<BalancerV3Data> {
         dexFuncHasRecipient: false,
         exchangeData,
         // This router handles single swaps
-        targetExchange:
-          BalancerV3Config.BalancerV3[this.network].balancerRouterAddress,
+        targetExchange: this.config.balancerRouterAddress,
         returnAmountPos: extractReturnAmountPosition(
           this.balancerRouter,
           'swapSingleTokenExactIn',
@@ -510,8 +511,7 @@ export class BalancerV3 extends SimpleExchange implements IDex<BalancerV3Data> {
         dexFuncHasRecipient: false,
         exchangeData,
         // This router handles batch swaps
-        targetExchange:
-          BalancerV3Config.BalancerV3[this.network].balancerBatchRouterAddress,
+        targetExchange: this.config.balancerBatchRouterAddress,
         returnAmountPos: undefined,
       };
     }
@@ -546,8 +546,7 @@ export class BalancerV3 extends SimpleExchange implements IDex<BalancerV3Data> {
         dexFuncHasRecipient: false,
         exchangeData,
         // Single swaps are submitted via Balancer Router
-        targetExchange:
-          BalancerV3Config.BalancerV3[this.network].balancerRouterAddress,
+        targetExchange: this.config.balancerRouterAddress,
         returnAmountPos: undefined,
       };
     } else {
@@ -582,8 +581,7 @@ export class BalancerV3 extends SimpleExchange implements IDex<BalancerV3Data> {
         dexFuncHasRecipient: false,
         exchangeData,
         // This router handles batch swaps
-        targetExchange:
-          BalancerV3Config.BalancerV3[this.network].balancerBatchRouterAddress,
+        targetExchange: this.config.balancerBatchRouterAddress,
         returnAmountPos: undefined,
       };
     }
@@ -622,11 +620,14 @@ export class BalancerV3 extends SimpleExchange implements IDex<BalancerV3Data> {
       })
       .map(([address]) => address);
 
+    if (poolsWithToken.length === 0) return [];
+
     const topPools = await getTopPoolsApi(
       this.network,
       poolsWithToken,
       count,
       this.eventHooks.hooksConfigMap,
+      this.dexKey,
     );
 
     return topPools.map(pool => {

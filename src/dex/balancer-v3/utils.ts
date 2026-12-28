@@ -8,7 +8,10 @@ import { HooksConfigMap } from './hooks/balancer-hook-event-subscriber';
 import { ReClammApiName } from './reClammPool';
 import { Step } from './types';
 
-export function getUniqueHookNames(hooksConfigMap: HooksConfigMap): string {
+export function getUniqueHookNames(
+  hooksConfigMap: HooksConfigMap,
+  includeReClamm = true,
+): string {
   // Use Object.values to get all HookConfig arrays
   // Flatten arrays and map to extract just the names
   // Use Set to get unique names
@@ -19,7 +22,7 @@ export function getUniqueHookNames(hooksConfigMap: HooksConfigMap): string {
       ...Object.values(hooksConfigMap)
         .flat()
         .map(hook => hook.apiName),
-      ReClammApiName,
+      ...(includeReClamm ? [ReClammApiName] : []),
     ]),
   ).join(', ');
 }

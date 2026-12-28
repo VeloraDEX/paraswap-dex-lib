@@ -1,5 +1,10 @@
 import { UnoptimizedRate, OptimalSwap } from '../../types';
 import _ from 'lodash';
+import { BalancerV3Config } from './config';
+
+const AllBalancerV3Forks = new Set(
+  Object.keys(BalancerV3Config).map(key => key.toLowerCase()),
+);
 
 export function balancerV3Merge(or: UnoptimizedRate): UnoptimizedRate {
   const fixRoute = (rawRate: OptimalSwap[]): OptimalSwap[] => {
@@ -10,7 +15,7 @@ export function balancerV3Merge(or: UnoptimizedRate): UnoptimizedRate {
     rawRate.forEach((s: OptimalSwap) => {
       if (
         s.swapExchanges.length !== 1 ||
-        s.swapExchanges[0].exchange.toLowerCase() !== 'balancerv3'
+        !AllBalancerV3Forks.has(s.swapExchanges[0].exchange.toLowerCase())
       ) {
         lastExchange = false;
         optimizedRate.push(s);

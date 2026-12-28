@@ -23,6 +23,17 @@ export const disabledPoolIds: Record<string, Record<number, string[]>> = {
 // Balancer API - aggregatorSpecific query serves all useful static pool data
 export const apiUrl = 'https://api-v3.balancer.fi/';
 
+export const FRONTIER_API_URL = 'https://api.frontier.fi/graphql';
+const FRONTIER_SUPPORTED_POOLS = [
+  SUPPORTED_POOLS.WEIGHTED,
+  SUPPORTED_POOLS.STABLE,
+  SUPPORTED_POOLS.GYROE,
+];
+const FRONTIER_VAULT_ADDRESS = '0xFF00009C1A83Ec25434522ef355b99e9a70000FF';
+const FRONTIER_ROUTER_ADDRESS = '0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B';
+const FRONTIER_BATCH_ROUTER_ADDRESS =
+  '0x7D08bc34e444848983227E266F61146A7e935A94';
+
 // TODO Full config added after V3 release
 export const BalancerV3Config: DexConfigMap<DexParams> = {
   BalancerV3: {
@@ -281,6 +292,26 @@ export const BalancerV3Config: DexConfigMap<DexParams> = {
           hookAddress: '0x049919Ae32E50aEe5ea1A0998a841d175ec6f1b3', // Address of the hook that will be used by pools
         },
       ],
+    },
+  },
+  Frontier: {
+    [Network.MAINNET]: {
+      apiUrl: FRONTIER_API_URL,
+      vaultAddress: FRONTIER_VAULT_ADDRESS,
+      apiNetworkName: 'MAINNET',
+      balancerRouterAddress: FRONTIER_ROUTER_ADDRESS,
+      balancerBatchRouterAddress: FRONTIER_BATCH_ROUTER_ADDRESS,
+      supportedPools: FRONTIER_SUPPORTED_POOLS,
+      hooks: [],
+    },
+    [Network.BASE]: {
+      apiUrl: FRONTIER_API_URL,
+      vaultAddress: FRONTIER_VAULT_ADDRESS,
+      apiNetworkName: 'BASE',
+      balancerRouterAddress: FRONTIER_ROUTER_ADDRESS,
+      balancerBatchRouterAddress: FRONTIER_BATCH_ROUTER_ADDRESS,
+      supportedPools: FRONTIER_SUPPORTED_POOLS,
+      hooks: [],
     },
   },
 };
