@@ -20,6 +20,7 @@ const SUPPORTED_FEES = [10000n, 3000n, 500n, 100n];
 const RAMSES_FORKS_FEES = [...SUPPORTED_FEES, 50n, 250n];
 const PANGOLIN_SUPPORTED_FEES = [8000n, 2500n, 500n, 100n];
 const PHARAOH_V3_SUPPORTED_FEES = [20000n, 10000n, 3000n, 500n, 250n, 100n];
+const SONEVIBE_V3_BSC_SUPPORTED_FEES = [10000n, 3000n, 500n, 50n, 10n];
 
 // Pools that will be initialized on app startup
 // They are added for testing
@@ -518,6 +519,19 @@ export const UniswapV3Config: DexConfigMap<DexParams> = {
       chunksCount: 10,
       initRetryFrequency: 10,
       initHash: `0x30146866f3a846fe3c636beb2756dbd24cf321bc52c9113c837c21f47470dfeb`,
+    },
+  },
+  SoneVibeV3: {
+    [Network.BSC]: {
+      factory: '0xE8F28c9702526A309EF7B74c3B9d7579861b5fe0',
+      quoter: '0x923dc2618Ba7ADe88f9e8CF41b9dF8ea581b3F94',
+      router: '0xfb1c199B8C6F906F86961E9b6943edE918Bf454c',
+      supportedFees: SONEVIBE_V3_BSC_SUPPORTED_FEES,
+      stateMulticall: '0x593F39A4Ba26A9c8ed2128ac95D109E8e403C485',
+      uniswapMulticall: '0x963Df249eD09c358A4819E39d9Cd5736c3087184',
+      chunksCount: 10,
+      initRetryFrequency: 10,
+      initHash: `0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54`,
     },
   },
 };
