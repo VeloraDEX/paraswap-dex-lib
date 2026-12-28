@@ -23,20 +23,35 @@ import {
 } from '../../types';
 import { getBigIntPow, getDexKeysWithNetwork } from '../../utils';
 import { SimpleExchange } from '../simple-exchange';
-import { CORE_ADDRESS, EKUBO_V3_CONFIG, ROUTER_ADDRESS } from './config';
+import {
+  CORE_ADDRESS,
+  EKUBO_V3_CONFIG,
+  ROUTER_ADDRESS,
+  YUL_ROUTER_ADDRESS,
+  ZERO_SEED_LAUNCH_ADDRESS,
+} from './config';
 import { EkuboData } from './types';
 import {
   convertParaSwapToEkubo,
   convertAndSortTokens,
   ekuboContracts,
   convertEkuboToParaSwap,
+  NATIVE_TOKEN_ADDRESS,
 } from './utils';
 
 import { BigNumber } from 'ethers';
-import { concat, zeroPad } from 'ethers/lib/utils';
+import { concat, hexDataLength, zeroPad } from 'ethers/lib/utils';
 import RouterABI from '../../abi/ekubo-v3/mev-capture-router.json';
 import { erc20Iface } from '../../lib/tokens/utils';
 import { EkuboV3PoolManager } from './ekubo-v3-pool-manager';
+import { ZeroSeedLaunchPool } from './pools/zero-seed-launch';
+import { ExtensionType, extensionType } from './extension-type';
+import { PoolConfig } from './pools/utils';
+import {
+  encodeForwardedSwapRoute,
+  FORWARDED_SWAP_ROUTE_AMOUNT_OFFSET,
+  MIN_INT128,
+} from './yul-router';
 import { uint8ToNumber } from '../../lib/decoders';
 import { PoolsWriter, toReserves } from '../../lib/pools-storage';
 
@@ -162,7 +177,22 @@ export class EkuboV3 extends SimpleExchange implements IDex<EkuboData> {
     poolLoop: for (const pool of pools) {
       const poolId = pool.key.stringId;
 
+      // Launch hops execute through the Yul router, which rejects call data
+      // with trailing bytes. The executors append a token address that is
+      // missing from the call data, which is always the case for native ETH
+      // (encoded as the zero address), so native-quote launches cannot be
+      // executed yet.
+      if (
+        pool instanceof ZeroSeedLaunchPool &&
+        pool.key.token0 === NATIVE_TOKEN_ADDRESS
+      )
+        continue;
+
       try {
+        // Fees decay even in blocks without pool logs. Pin Core, the immutable
+        // schedule and the timestamp before producing any launch price.
+        if (pool instanceof ZeroSeedLaunchPool)
+          await pool.updateState(blockNumber);
         const quotes = [];
         const skipAheadMap: Record<string, number> = {};
 
@@ -225,6 +255,22 @@ export class EkuboV3 extends SimpleExchange implements IDex<EkuboData> {
     _executorAddress: Address,
   ): DexExchangeParam {
     const amount = BigInt(side === SwapSide.BUY ? `-${destAmount}` : srcAmount);
+
+    return extensionType(
+      PoolConfig.fromCompressed(BigInt(data.poolKeyAbi.config)).extension,
+    ) === ExtensionType.ZeroSeedLaunch
+      ? this.getZeroSeedLaunchDexParam(amount, recipient, data)
+      : this.getRouterDexParam(side, srcAmount, destAmount, recipient, data);
+  }
+
+  private getRouterDexParam(
+    side: SwapSide,
+    srcAmount: NumberAsString,
+    destAmount: NumberAsString,
+    recipient: Address,
+    data: EkuboData,
+  ): DexExchangeParam {
+    const amount = BigInt(side === SwapSide.BUY ? `-${destAmount}` : srcAmount);
     const amountStr = (
       side === SwapSide.SELL ? srcAmount : destAmount
     ).toString();
@@ -254,6 +300,52 @@ export class EkuboV3 extends SimpleExchange implements IDex<EkuboData> {
       dexFuncHasRecipient: true,
       returnAmountPos: undefined,
       amountsPacked128: true,
+    };
+  }
+
+  // The launch extension refuses direct Core swaps; the Yul router forwards
+  // the swap to it through `Core.forward`. Partial fills revert, so an
+  // execution either matches the full-fill quote or leaves no balance behind.
+  private getZeroSeedLaunchDexParam(
+    amount: bigint,
+    recipient: Address,
+    data: EkuboData,
+  ): DexExchangeParam {
+    const { token0, token1 } = data.poolKeyAbi;
+    const [specifiedToken, calculatedToken] = data.isToken1
+      ? [token1, token0]
+      : [token0, token1];
+    const amountStr = (amount < 0n ? -amount : amount).toString();
+
+    const exchangeData = encodeForwardedSwapRoute({
+      specifiedToken: BigInt(specifiedToken),
+      calculatedToken: BigInt(calculatedToken),
+      specifiedAmount: amount,
+      // Augustus enforces the minimum output or maximum input
+      calculatedAmountThreshold: amount < 0n ? MIN_INT128 : 0n,
+      recipient,
+      forwardee: BigInt(ZERO_SEED_LAUNCH_ADDRESS),
+      poolKey: data.poolKeyAbi,
+      skipAhead: data.skipAhead[amountStr] ?? 0,
+      allowPartial: false,
+    });
+
+    return {
+      needWrapNative: this.needWrapNative,
+      exchangeData,
+      sendEthButSupportsInsertFromAmount: true,
+      targetExchange: YUL_ROUTER_ADDRESS,
+      dexFuncHasRecipient: true,
+      returnAmountPos: undefined,
+      amountsPacked128: true,
+      // The executor writes the input amount it holds into the low 128 bits
+      // of the word at this position. On exact input that is the route's
+      // specified amount. On exact output the only amount is the negated
+      // output, which must stay: point past the end, where nothing is written.
+      insertFromAmountPos:
+        amount > 0n
+          ? FORWARDED_SWAP_ROUTE_AMOUNT_OFFSET - 16
+          : hexDataLength(exchangeData),
     };
   }
 

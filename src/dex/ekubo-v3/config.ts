@@ -17,6 +17,13 @@ export const TWAMM_DATA_FETCHER_ADDRESS =
 export const BOOSTED_FEES_DATA_FETCHER_ADDRESS =
   '0x7A2fF5819Dc71Bb99133a97c38dA512E60c30475';
 export const ROUTER_ADDRESS = '0xd26f20001a72a18C002b00e6710000d68700ce00';
+// Swaps of the zero-seed launch extension are only accepted through
+// `Core.forward`, which the Router above does not do for this extension. They
+// go through Ekubo's Yul router, which forwards to any extension. Both are
+// deployed at these addresses on every chain with the canonical Core.
+export const ZERO_SEED_LAUNCH_ADDRESS =
+  '0x517621Ea1bf51F31826819b118fa4dfEb4D198D2';
+export const YUL_ROUTER_ADDRESS = '0x03c8B90854b90AA22448b11e885F692972DA441C';
 
 export type EkuboSupportedNetwork = Network.MAINNET | Network.ARBITRUM;
 
