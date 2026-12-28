@@ -201,6 +201,7 @@ export type DexExchangeParam = {
   swappedAmountNotPresentInExchangeData?: boolean;
   returnAmountPos?: number;
   insertFromAmountPos?: number;
+  insertToAmountPos?: number;
   amountsPacked128?: boolean;
   permit2Approval?: boolean;
   // Quote expiry (ExchangeTxInfo.deadline) from a preProcessTransaction that
