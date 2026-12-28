@@ -39,7 +39,11 @@ import {
   TICK_BITMAP_TO_USE,
   TICK_BITMAP_TO_USE_BY_CHAIN,
 } from './constants';
-import { IBaseHook } from './hooks/types';
+import {
+  IBaseHook,
+  IExternalLiquidityHook,
+  isExternalLiquidityHook,
+} from './hooks/types';
 import { getTopicLogDecoder } from '../../lib/topic-log-decoder';
 
 export class UniswapV4PoolManager extends StatefulEventSubscriber<PoolManagerState> {
@@ -69,6 +73,7 @@ export class UniswapV4PoolManager extends StatefulEventSubscriber<PoolManagerSta
   private poolsCacheKey = 'pools_cache';
   private supportedHookAddresses: string[];
   private hookInstancesByAddress: Record<string, IBaseHook>;
+  readonly externalLiquidityPools: readonly SubgraphConnectorPool[];
 
   constructor(
     readonly dexHelper: IDexHelper,
@@ -102,10 +107,15 @@ export class UniswapV4PoolManager extends StatefulEventSubscriber<PoolManagerSta
     this.hookInstancesByAddress = Object.fromEntries(
       supportedHooks.map(hook => [hook.address.toLowerCase(), hook]),
     );
+    this.externalLiquidityPools = supportedHooks
+      .filter(isExternalLiquidityHook)
+      .flatMap(hook => hook.pools);
 
     this.supportedHookAddresses = [
       NULL_ADDRESS, // always include pools without hooks
-      ...Object.keys(this.hookInstancesByAddress),
+      ...supportedHooks
+        .filter(hook => !isExternalLiquidityHook(hook))
+        .map(hook => hook.address.toLowerCase()),
     ];
 
     // Add handlers
@@ -238,7 +248,7 @@ export class UniswapV4PoolManager extends StatefulEventSubscriber<PoolManagerSta
       );
     };
 
-    return this.pools
+    return [...this.pools, ...this.externalLiquidityPools]
       .filter(pool => {
         const token0 = pool.token0.address;
         const token1 = pool.token1.address;
@@ -264,6 +274,13 @@ export class UniswapV4PoolManager extends StatefulEventSubscriber<PoolManagerSta
       }));
   }
 
+  getExternalLiquidityHook(
+    hookAddress: string,
+  ): IExternalLiquidityHook | undefined {
+    const hook = this.hookInstancesByAddress[hookAddress.toLowerCase()];
+    return hook && isExternalLiquidityHook(hook) ? hook : undefined;
+  }
+
   private async queryAllAvailablePools(
     blockNumber: number,
   ): Promise<SubgraphPool[]> {
@@ -285,7 +302,9 @@ export class UniswapV4PoolManager extends StatefulEventSubscriber<PoolManagerSta
     let cachedPools: SubgraphPool[] = [];
 
     if (cachedPoolsRaw) {
-      cachedPools = JSON.parse(cachedPoolsRaw);
+      cachedPools = (JSON.parse(cachedPoolsRaw) as SubgraphPool[]).filter(
+        pool => this.isHookSupported(pool.hooks),
+      );
 
       const poolsTTL = await this.dexHelper.cache.ttl(
         this.parentName,
@@ -382,6 +401,8 @@ export class UniswapV4PoolManager extends StatefulEventSubscriber<PoolManagerSta
     const fee = event.args.fee;
     const tickSpacing = parseInt(event.args.tickSpacing);
     const hooks = event.args.hooks;
+
+    if (this.getExternalLiquidityHook(hooks)) return {};
 
     if (!this.isHookSupported(hooks.toLowerCase())) {
       this.logger.warn(
