@@ -17,6 +17,11 @@ export type CurveInfo = {
   quoteToken: Address;
   virtualQuote: bigint;
   launchedAt: number;
+  // Graduation threshold (USD, 18 decimals) and launch supply, used to
+  // tell whether a buy graduates the curve. Missing if the curve does not
+  // expose them; buys are then quoted with the graduating-buy gas.
+  gradMcapUsd?: bigint;
+  launchSupply?: bigint;
 };
 
 // Mutable curve state, kept in sync from the curve's events.

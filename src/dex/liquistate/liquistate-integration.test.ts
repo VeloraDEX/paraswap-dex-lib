@@ -172,4 +172,65 @@ describe('Liquistate', function () {
     console.log('POC Top Pools:', poolLiquidity);
     checkPoolsLiquidity(poolLiquidity, Tokens[network]['POC'].address, dexKey);
   });
+
+  const buyGas = async (amounts: bigint[]) => {
+    const tokens = Tokens[network];
+    const pp = await liquistate.getPricesVolume(
+      tokens['ETH'],
+      tokens['POC'],
+      amounts,
+      SwapSide.SELL,
+      blockNumber,
+    );
+    expect(pp).not.toBeNull();
+    return pp![0].gasCost;
+  };
+
+  it('plain buys are quoted at 160k gas, buys that can graduate at 800k', async () => {
+    const eth = (n: number) => BigInt(Math.round(n * 1000)) * 10n ** 15n;
+    const gas = await buyGas([
+      0n,
+      eth(0.01),
+      eth(0.1),
+      eth(1),
+      eth(5),
+      eth(10),
+    ]);
+    console.log('ETH -> POC buy gasCost:', gas);
+    expect(gas).toEqual([0, 160_000, 160_000, 160_000, 160_000, 800_000]);
+  });
+
+  it('buys fall back to 800k gas when the oracle price is missing or stale', async () => {
+    const dex = liquistate as any;
+    const saved = dex.quoteUsdPrices[0];
+    expect(saved).toBeDefined();
+    const amounts = [0n, 10n ** 16n];
+    try {
+      dex.quoteUsdPrices[0] = { ...saved, at: Date.now() - 11 * 60_000 };
+      expect(await buyGas(amounts)).toEqual(800_000);
+      delete dex.quoteUsdPrices[0];
+      expect(await buyGas(amounts)).toEqual(800_000);
+    } finally {
+      dex.quoteUsdPrices[0] = saved;
+    }
+    expect(await buyGas(amounts)).toEqual([0, 160_000]);
+  });
+
+  it('curves carry their graduation threshold and launch supply', async () => {
+    const pool = (liquistate as any).pools[POC_CURVE] as LiquistateEventPool;
+    expect(pool.info.gradMcapUsd).toEqual(50_000n * 10n ** 18n);
+    expect(pool.info.launchSupply).toEqual(10n ** 27n);
+  });
+
+  it('sells keep the 120k gas quote', async () => {
+    const tokens = Tokens[network];
+    const pp = await liquistate.getPricesVolume(
+      tokens['POC'],
+      tokens['ETH'],
+      amountsCoin,
+      SwapSide.SELL,
+      blockNumber,
+    );
+    expect(pp![0].gasCost).toEqual(120_000);
+  });
 });

@@ -29,15 +29,37 @@ import {
 } from '../../lib/decoders';
 import { extractReturnAmountPosition } from '../../executor/utils';
 import { SimpleExchange } from '../simple-exchange';
-import { CurveInfo, DexParams, LiquistateData, QuoteType } from './types';
+import { Interface } from '@ethersproject/abi';
+import {
+  CurveInfo,
+  DexParams,
+  LiquistateData,
+  PoolState,
+  QuoteType,
+} from './types';
 import {
   LiquistateConfig,
   LIQUISTATE_GAS_COST_BUY,
+  LIQUISTATE_GAS_COST_BUY_GRADUATING,
   LIQUISTATE_GAS_COST_SELL,
+  LIQUISTATE_ORACLE_MARGIN_BPS,
+  LIQUISTATE_ORACLE_MAX_AGE_MS,
+  LIQUISTATE_ORACLE_REFRESH_MS,
 } from './config';
 import { LiquistateEventPool, curveIface } from './liquistate-pool';
 import { LiquistateFactory, factoryIface } from './liquistate-factory';
-import { getBuyOutput, getSellOutput } from './liquistate-math';
+import { buyGraduates, getBuyOutput, getSellOutput } from './liquistate-math';
+
+const graduationIface = new Interface([
+  'function oracle() view returns (address)',
+  'function priceUsd(address) view returns (uint256)',
+  'function gradMcapUsd() view returns (uint256)',
+  'function launchSupply() view returns (uint256)',
+]);
+
+const USDC_MAINNET = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+
+type QuoteUsdPrice = { price: bigint; at: number };
 
 type CurveStatic = CurveInfo & { graduated: boolean };
 
@@ -80,7 +102,11 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
   async initializePricing(blockNumber: number) {
     await this.factory.initialize(blockNumber);
     const curves = await this.fetchAllCurves(blockNumber);
-    await this.addCurves(curves, blockNumber);
+    await Promise.all([
+      this.addCurves(curves, blockNumber),
+      this.refreshQuoteUsdPrices(),
+    ]);
+    this.startOracleRefresh();
   }
 
   protected async fetchAllCurves(blockNumber: number): Promise<Address[]> {
@@ -160,11 +186,15 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
   protected async addCurves(curves: Address[], blockNumber: number) {
     const fresh = curves.filter(c => !this.pools[c]);
     if (fresh.length === 0) return;
-    const statics = await this.fetchCurveStatics(fresh, blockNumber);
+    const [statics, gradParams] = await Promise.all([
+      this.fetchCurveStatics(fresh, blockNumber),
+      this.fetchGraduationParams(fresh, blockNumber),
+    ]);
     await Promise.all(
       statics
         .filter(s => !s.graduated && s.quoteType !== QuoteType.STOCK)
-        .map(async ({ graduated: _graduated, ...info }) => {
+        .map(async ({ graduated: _graduated, ...base }) => {
+          const info = { ...base, ...(gradParams[base.curve] ?? {}) };
           const pool = new LiquistateEventPool(
             this.dexKey,
             this.network,
@@ -265,6 +295,16 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
     const prices = amounts.map(a => calc(info, state, a));
     if (prices.every(p => p === 0n)) return null;
 
+    let gasCost: number | number[] = isBuy
+      ? LIQUISTATE_GAS_COST_BUY_GRADUATING
+      : LIQUISTATE_GAS_COST_SELL;
+    if (isBuy) {
+      const perAmount = this.buyGasCosts(info, state, amounts);
+      // Keep the scalar when every amount needs the graduating-buy gas.
+      if (perAmount.some(g => g === LIQUISTATE_GAS_COST_BUY))
+        gasCost = perAmount;
+    }
+
     return [
       {
         prices,
@@ -272,10 +312,109 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
         data: { exchange: info.curve },
         poolIdentifiers: [identifier],
         exchange: this.dexKey,
-        gasCost: isBuy ? LIQUISTATE_GAS_COST_BUY : LIQUISTATE_GAS_COST_SELL,
+        gasCost,
         poolAddresses: [info.curve],
       },
     ];
+  }
+
+  // Gas per buy amount: plain buys at LIQUISTATE_GAS_COST_BUY, buys that can
+  // reach the graduation market cap at LIQUISTATE_GAS_COST_BUY_GRADUATING.
+  // Zero amounts get 0, as the pricing helper requires.
+  protected buyGasCosts(
+    info: CurveInfo,
+    state: PoolState,
+    amounts: bigint[],
+  ): number[] {
+    const cached = this.quoteUsdPrices[info.quoteType];
+    const fresh =
+      cached && Date.now() - cached.at <= LIQUISTATE_ORACLE_MAX_AGE_MS
+        ? cached.price
+        : undefined;
+    const quoteDecimals = info.quoteType === QuoteType.ETH ? 18 : 6;
+    return amounts.map(a => {
+      if (a === 0n) return 0;
+      return buyGraduates(
+        info,
+        state,
+        a,
+        fresh,
+        quoteDecimals,
+        LIQUISTATE_ORACLE_MARGIN_BPS,
+      )
+        ? LIQUISTATE_GAS_COST_BUY_GRADUATING
+        : LIQUISTATE_GAS_COST_BUY;
+    });
+  }
+
+  // Reads gradMcapUsd and launchSupply for curves that expose them.
+  protected async fetchGraduationParams(
+    curves: Address[],
+    blockNumber: number | 'latest',
+  ): Promise<Record<Address, { gradMcapUsd: bigint; launchSupply: bigint }>> {
+    const out: Record<Address, { gradMcapUsd: bigint; launchSupply: bigint }> =
+      {};
+    if (curves.length === 0) return out;
+    try {
+      const res = await this.dexHelper.multiWrapper.aggregate<bigint>(
+        curves.flatMap(curve =>
+          ['gradMcapUsd', 'launchSupply'].map(name => ({
+            target: curve,
+            callData: graduationIface.encodeFunctionData(name),
+            decodeFunction: uint256ToBigInt,
+          })),
+        ),
+        blockNumber,
+      );
+      curves.forEach((curve, i) => {
+        out[curve] = { gradMcapUsd: res[2 * i], launchSupply: res[2 * i + 1] };
+      });
+    } catch (e) {
+      this.logger.error(`${this.dexKey}: failed to read graduation params`, e);
+    }
+    return out;
+  }
+
+  // Refreshes the oracle USD price of ETH and USDC. Failures keep the last
+  // good value, which expires after LIQUISTATE_ORACLE_MAX_AGE_MS.
+  protected async refreshQuoteUsdPrices(): Promise<void> {
+    try {
+      if (!this.oracleAddress) {
+        const [oracle] = await this.dexHelper.multiWrapper.aggregate<string>([
+          {
+            target: this.config.factory,
+            callData: graduationIface.encodeFunctionData('oracle'),
+            decodeFunction: addressDecode,
+          },
+        ]);
+        this.oracleAddress = oracle.toLowerCase();
+      }
+      const quotes: [QuoteType, Address][] = [
+        [QuoteType.ETH, NULL_ADDRESS],
+        [QuoteType.USDC, USDC_MAINNET],
+      ];
+      const prices = await this.dexHelper.multiWrapper.aggregate<bigint>(
+        quotes.map(([, token]) => ({
+          target: this.oracleAddress!,
+          callData: graduationIface.encodeFunctionData('priceUsd', [token]),
+          decodeFunction: uint256ToBigInt,
+        })),
+      );
+      const at = Date.now();
+      quotes.forEach(([qt], i) => {
+        if (prices[i] > 0n) this.quoteUsdPrices[qt] = { price: prices[i], at };
+      });
+    } catch (e) {
+      this.logger.error(`${this.dexKey}: failed to refresh oracle prices`, e);
+    }
+  }
+
+  protected startOracleRefresh() {
+    if (this.oracleTimer) return;
+    this.oracleTimer = setInterval(() => {
+      this.refreshQuoteUsdPrices().catch(() => undefined);
+    }, LIQUISTATE_ORACLE_REFRESH_MS);
+    this.oracleTimer.unref?.();
   }
 
   getCalldataGasCost(
@@ -364,6 +503,10 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
   // builder instance without pricing state reads it from the curve. Throws
   // if it cannot be resolved, so a swap is never encoded for the wrong quote.
   protected curveInfoCache: Record<Address, CurveInfo> = {};
+  // USD price (18 decimals) of each quote type, from the factory's oracle.
+  protected quoteUsdPrices: Partial<Record<QuoteType, QuoteUsdPrice>> = {};
+  protected oracleAddress?: Address;
+  protected oracleTimer?: ReturnType<typeof setInterval>;
 
   protected async resolveCurve(curve: Address): Promise<CurveInfo> {
     const pool = this.pools[curve];
@@ -496,5 +639,8 @@ export class Liquistate extends SimpleExchange implements IDex<LiquistateData> {
     };
   }
 
-  releaseResources(): AsyncOrSync<void> {}
+  releaseResources(): AsyncOrSync<void> {
+    if (this.oracleTimer) clearInterval(this.oracleTimer);
+    this.oracleTimer = undefined;
+  }
 }

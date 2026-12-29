@@ -47,3 +47,61 @@ describe('Liquistate curve math', () => {
     expect(getSellOutput(info, state, 0n)).toEqual(0n);
   });
 });
+
+import { buyGraduates, marketCapUsdAfterBuy } from './liquistate-math';
+
+describe('Liquistate graduation check for buy gas', () => {
+  // POC curve reserves, ETH at about $1,549, graduation at $50K.
+  const gInfo = {
+    virtualQuote: 5186686122502610632n,
+    launchSupply: 10n ** 27n,
+    gradMcapUsd: 50_000n * 10n ** 18n,
+  };
+  const gState: PoolState = {
+    realQuote: 310783824401860681n,
+    tokenReserve: 943467844771601245323450572n,
+    feeBps: 200,
+    graduated: false,
+  };
+  const px = 1548870400000000000000n;
+  const eth = (n: number) => BigInt(Math.round(n * 1000)) * 10n ** 15n;
+
+  it('market cap after a buy matches the curve formula', () => {
+    // A buy that rounds to 0 tokens out reverts on the curve.
+    expect(marketCapUsdAfterBuy(gInfo, gState, 0n, px, 18)).toEqual(0n);
+    const mcap = marketCapUsdAfterBuy(gInfo, gState, 10n ** 14n, px, 18);
+    expect(mcap / 10n ** 18n).toBeGreaterThanOrEqual(9020n);
+    expect(mcap / 10n ** 18n).toBeLessThan(9030n);
+  });
+
+  it('small buys do not graduate, large buys do', () => {
+    expect(buyGraduates(gInfo, gState, eth(0.1), px, 18, 500)).toBe(false);
+    expect(buyGraduates(gInfo, gState, eth(5), px, 18, 500)).toBe(false);
+    expect(buyGraduates(gInfo, gState, eth(8), px, 18, 500)).toBe(true);
+    expect(buyGraduates(gInfo, gState, eth(10), px, 18, 500)).toBe(true);
+  });
+
+  it('the margin treats buys close to graduation as graduating', () => {
+    // 7.4 ETH lands at about $48.5K at the current price, about $51.0K
+    // with the 5% margin.
+    expect(buyGraduates(gInfo, gState, eth(7.4), px, 18, 0)).toBe(false);
+    expect(buyGraduates(gInfo, gState, eth(7.4), px, 18, 500)).toBe(true);
+  });
+
+  it('unknown graduation params or oracle price count as graduating', () => {
+    expect(
+      buyGraduates(
+        { virtualQuote: gInfo.virtualQuote },
+        gState,
+        eth(0.1),
+        px,
+        18,
+        500,
+      ),
+    ).toBe(true);
+    expect(buyGraduates(gInfo, gState, eth(0.1), undefined, 18, 500)).toBe(
+      true,
+    );
+    expect(buyGraduates(gInfo, gState, eth(0.1), 0n, 18, 500)).toBe(true);
+  });
+});
