@@ -1,0 +1,305 @@
+[
+  {
+    "type": "function",
+    "name": "buy",
+    "constant": false,
+    "stateMutability": "payable",
+    "payable": true,
+    "inputs": [
+      {
+        "type": "address",
+        "name": "recipient"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "tokenOut"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "buyWithToken",
+    "constant": false,
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "quoteAmount"
+      },
+      {
+        "type": "address",
+        "name": "recipient"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "tokenOut"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "sell",
+    "constant": false,
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "tokenIn"
+      },
+      {
+        "type": "address",
+        "name": "recipient"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "quoteOut"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "quoteBuy",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "quoteIn"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "tokenOut"
+      },
+      {
+        "type": "uint256",
+        "name": "regularTax"
+      },
+      {
+        "type": "uint256",
+        "name": "snipeTax"
+      },
+      {
+        "type": "uint16",
+        "name": "snipeBps_"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "coin",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "address"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "quoteType",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint8"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "quoteToken",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "address"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "virtualQuote",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "realQuote",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "tokenReserve",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "taxBps",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint16"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "graduated",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "bool"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "launchedAt",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint64"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Buy",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "buyer",
+        "indexed": true
+      },
+      {
+        "type": "address",
+        "name": "recipient",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "quoteIn"
+      },
+      {
+        "type": "uint256",
+        "name": "tax"
+      },
+      {
+        "type": "uint256",
+        "name": "tokenOut"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Sell",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "seller",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "tokenIn"
+      },
+      {
+        "type": "uint256",
+        "name": "quoteOut"
+      },
+      {
+        "type": "uint256",
+        "name": "tax"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "TaxLowered",
+    "inputs": [
+      {
+        "type": "uint16",
+        "name": "oldBps"
+      },
+      {
+        "type": "uint16",
+        "name": "newBps"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
+    "name": "Graduated",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "pool",
+        "indexed": true
+      },
+      {
+        "type": "uint256",
+        "name": "mcapUsd"
+      },
+      {
+        "type": "uint256",
+        "name": "tokens"
+      },
+      {
+        "type": "uint256",
+        "name": "quoteAmt"
+      }
+    ]
+  }
+]

@@ -243,6 +243,10 @@ export const Tokens: {
       address: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
       decimals: 18,
     },
+    POC: {
+      address: '0xde24e62a995c538f35e8affa7081a50823b9660b',
+      decimals: 18,
+    },
     VLR: {
       address: '0x4e107a0000DB66f0E9Fd2039288Bf811dD1f9c74',
       decimals: 18,
