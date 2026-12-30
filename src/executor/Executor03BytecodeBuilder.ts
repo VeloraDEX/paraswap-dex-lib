@@ -361,6 +361,13 @@ export class Executor03BytecodeBuilder extends ExecutorBytecodeBuilder<
       amountsPacked128 = false,
     } = exchangeParam;
 
+    // this executor locates both tokens in the calldata, appending them
+    if (exchangeParam.strictExchangeData) {
+      throw new Error(
+        `${swap.swapExchanges[swapExchangeIndex].exchange}: strict exchangeData is not supported for exact output`,
+      );
+    }
+
     exchangeData = this.addTokenAddressToCallData(
       exchangeData,
       swap.srcToken.toLowerCase(),

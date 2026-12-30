@@ -93,6 +93,7 @@ import { UsualPP } from './usual-pp/usual-pp';
 import { AlgebraIntegral } from './algebra-integral/algebra-integral';
 import { Ekubo } from './ekubo/ekubo';
 import { EkuboV3 } from './ekubo-v3/ekubo-v3';
+import { EkuboLimitOrders } from './ekubo-limit-orders/ekubo-limit-orders';
 import { UniswapV4 } from './uniswap-v4/uniswap-v4';
 import { PancakeSwapV2 } from './uniswap-v2/pancake-swap-v2';
 import { uniswapV4Merge } from './uniswap-v4/optimizer';
@@ -193,6 +194,7 @@ const Dexes = [
   UsualPP,
   Ekubo,
   EkuboV3,
+  EkuboLimitOrders,
   MiroMigrator,
   AaveV3PtRollOver,
   RingV2,
